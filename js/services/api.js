@@ -25,6 +25,9 @@ export async function lidoLogin() {
 let _lidoLoginInflight = null;
 
 export async function ensureLido() {
+  if (_accountOperations.has('lido')) {
+    try { await _accountOperations.get('lido'); } catch {}
+  }
   const token = storage.getLidoToken();
   if (token) return true;
 
@@ -253,6 +256,9 @@ export async function elbLogin() {
 
 // 確保 ELB session 有效；無 token 時自動重新登入
 async function _ensureElb() {
+  if (_accountOperations.has('elb')) {
+    try { await _accountOperations.get('elb'); } catch {}
+  }
   const token = storage.getELBToken();
   if (token) return token;
 
@@ -416,4 +422,71 @@ export async function preloadElbForFlight(reg) {
   } catch (e) {
     store.setElbData({ reg, loading: false, error: e.message, mel: [], ntc: [], flights: [] });
   }
+}
+
+// ── Settings: credentials stay in the backend; only session tokens are cached. ──
+const _accountOperations = new Map();
+export async function fetchAccountStatus() {
+  const response = await fetch(`${WORKER}/api/accounts/status`, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error('無法讀取帳號設定');
+  return response.json();
+}
+function saveAccountSession(service, token) {
+  if (service === 'lido') storage.saveLidoToken(token);
+  else storage.saveELBToken(token);
+  store.setAuth(service, { token, status: 'ok' });
+}
+function accountOperation(service, operation) {
+  if (!['lido', 'elb'].includes(service)) return Promise.reject(new Error('不支援此服務'));
+  if (_accountOperations.has(service)) return Promise.reject(new Error('正在處理，請稍候'));
+  const promise = operation().finally(() => _accountOperations.delete(service));
+  _accountOperations.set(service, promise);
+  return promise;
+}
+export function updateAccountCredentials(service, credentials) {
+  return accountOperation(service, async () => {
+    // Finish an existing automatic LIDO login before installing a new session.
+    if (service === 'lido' && _lidoLoginInflight) await _lidoLoginInflight;
+    let response;
+    try {
+      response = await fetch(`${WORKER}/api/accounts/${service}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(credentials), signal: AbortSignal.timeout(60000),
+      });
+    } catch { throw new Error('儲存結果尚未確認，請重新連線確認。若仍無法連線，請稍後再試。'); }
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error('儲存結果尚未確認，請重新連線確認。'); }
+    if (!response.ok || data.ok !== true || data.saved !== true || !data.sessionToken) {
+      const messages = {
+        400: '請確認填寫內容，密碼不可含換行或控制字元',
+        401: '目前儲存的舊密碼不正確，請輸入上次存入 Kneeboard 的密碼',
+        409: '設定已被更新，請使用最新儲存的密碼再試',
+        422: '新帳密驗證失敗，原設定未變更。請確認官方帳密或稍後再試',
+        429: '嘗試次數過多，請稍候 1 分鐘再試',
+        503: '帳號服務暫時無法使用，請稍後再試；若更新結果不明，請重新連線確認',
+      };
+      throw new Error(messages[response.status] || '更新未完成，請稍後再試');
+    }
+    saveAccountSession(service, data.sessionToken);
+    return data;
+  });
+}
+export function reconnectAccount(service) {
+  return accountOperation(service, async () => {
+    if (service === 'lido' && _lidoLoginInflight) await _lidoLoginInflight;
+    store.setAuth(service, { status: 'connecting' });
+    try {
+      const token = service === 'lido' ? await lidoLogin() : await elbLogin();
+      if (service === 'lido') {
+        const response = await fetch(`${WORKER}/flights?date=${new Date().toISOString().slice(0, 10)}&sessionToken=${encodeURIComponent(token)}`);
+        const flights = await response.json();
+        if (!response.ok || !Array.isArray(flights)) throw new Error('Invalid flight list');
+      }
+      saveAccountSession(service, token);
+    } catch {
+      store.setAuth(service, { status: 'error' });
+      throw new Error('重新連線失敗，請確認網路或更新帳密後再試');
+    }
+  });
 }

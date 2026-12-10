@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 
-const source = await readFile(new URL('./worker.js', import.meta.url), 'utf8');
-const { default: worker } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+import worker from './worker.js';
 const env = { LIDO_USER: 'test-user', LIDO_PASS: 'test-password' };
 const csrf = btoa(JSON.stringify({ csrf_id: 'test-csrf', uid: 'test-user' }));
 const loginOK = () => new Response('dwr.engine.remote.handleCallback("0","0",{errorCode:null});', {

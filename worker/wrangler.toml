@@ -16,3 +16,12 @@ binding = "NOTICES_KV"
 id = "6430558b8a944c15949ad9d4a88944ab"
 # 建立方式：wrangler kv namespace create NOTICES_KV
 # 建立後把回傳的 id 填到上面這行
+
+# ACCOUNT_ENCRYPTION_KEY: base64 32-byte encryption key, injected as a Worker secret.
+[[durable_objects.bindings]]
+name = "ACCOUNT_VAULT"
+class_name = "AccountVault"
+
+[[migrations]]
+tag = "accounts-v1"
+new_sqlite_classes = ["AccountVault"]

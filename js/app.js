@@ -4,6 +4,7 @@ import * as FlightCrew from './views/flightcrew.js';
 import * as Roster     from './views/roster.js';  // 保留 storage helpers（savePairing / getRoster）
 import * as PA         from './views/pa.js';
 import * as Tools      from './views/tools.js';
+import * as Settings   from './views/settings.js';
 import { fetchBriefing, ensureLido, preloadMetarForFlight, preloadElbForFlight } from './services/api.js';
 import { showToast, todayStr, toICAO, APP_VERSION } from './utils.js';
 import storage from './services/storage.js';
@@ -15,6 +16,7 @@ const TABS = [
   { id: 'flightcrew', label: 'Flight Crew',  icon: '✈️', mod: FlightCrew },
   { id: 'pa',         label: 'PA',           icon: '🎙', mod: PA         },
   { id: 'tools',      label: 'Tools',        icon: '🔧', mod: Tools      },
+  { id: 'settings',   label: '設定',          icon: '⚙️', mod: Settings   },
 ];
 
 let activeTabId    = 'home';

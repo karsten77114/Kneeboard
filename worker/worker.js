@@ -1,3 +1,6 @@
+import { AccountVault, resolveSavedCredentials, handleAccounts } from './accounts.js';
+export { AccountVault };
+
 // Kneeboard — Cloudflare Worker
 // LIDO 登入、Session、Briefing、D-ATIS proxy
 // ELB / METAR endpoints: stub — to be implemented
@@ -1879,6 +1882,7 @@ async function handleRequest(request, env) {
   const url = new URL(request.url);
   const origin = request.headers.get('Origin') || '';
   const headers = corsHeaders(origin);
+  if (url.pathname.startsWith('/auth/') || url.pathname.startsWith('/api/accounts/')) headers['Cache-Control'] = 'no-store';
 
   // CORS preflight
   if (request.method === 'OPTIONS') {
@@ -1886,10 +1890,23 @@ async function handleRequest(request, env) {
   }
 
   try {
+    if (url.pathname.startsWith('/api/accounts/')) {
+      return handleAccounts(request, env, headers, async (service, username, password) => {
+        if (service === 'elb') return elbHttpLogin({ ...env, ELB_USER: username, ELB_PASS: password });
+        const { lidoLas, serverid, dwrSessionId } = await getLidoSession();
+        const session = await dwrLogin(username, password, lidoLas, serverid, dwrSessionId);
+        const today = new Date().toISOString().slice(0, 10);
+        const response = await fetch(`${LIDO_API_BASE}/flightlist?startDateTime=${today}T00:00:00.000Z&endDateTime=${today}T23:59:59.000Z`, { headers: buildLidoHeaders(session, 'GetFlightList') });
+        if (!response.ok) throw new Error('Flight list verification failed');
+        const data = await response.json();
+        if (!data || typeof data !== 'object' || data.error || (!Array.isArray(data) && !Object.values(data).every(f => f && typeof f === 'object' && (f.flightNumber || f.legId)))) throw new Error('Invalid flight list');
+        return session;
+      });
+    }
+
     // POST /auth/login — 自動登入（帳密由 Worker secrets 提供）
     if (url.pathname === '/auth/login' && request.method === 'POST') {
-      const userId = env.LIDO_USER;
-      const password = env.LIDO_PASS;
+      const { username: userId, password } = await resolveSavedCredentials(env, 'lido');
 
       if (!userId || !password) {
         return new Response(JSON.stringify({ error: 'LIDO_USER / LIDO_PASS 尚未設定於 Worker secrets' }), {
@@ -2498,7 +2515,8 @@ async function handleRequest(request, env) {
     // POST /auth/elb — 以 Worker secrets（ELB_USER / ELB_PASS）登入 ELB 新 host；不接受呼叫端帳密
     if (url.pathname === '/auth/elb' && request.method === 'POST') {
       try {
-        const session = await elbHttpLogin(env);
+        const { username, password } = await resolveSavedCredentials(env, 'elb');
+        const session = await elbHttpLogin({ ...env, ELB_USER: username, ELB_PASS: password });
         const token = btoa(JSON.stringify({ ...session, ts: Date.now() }));
         return new Response(JSON.stringify({ success: true, sessionToken: token }), {
           headers: { ...headers, 'Content-Type': 'application/json' }
@@ -3605,6 +3623,7 @@ async function handleRequest(request, env) {
     });
 
   } catch (err) {
+    if (url.pathname.startsWith('/auth/') && err.status === 503) return Response.json({ error: '登入失敗，請確認帳號設定或稍後再試' }, { status: 503, headers });
     console.error('Worker error:', err);
     const errMsg = String((err && err.message) || err || 'Unknown error');
     return new Response(JSON.stringify({ ok: false, error: errMsg, message: `❌ 伺服器錯誤：${errMsg}` }), {
