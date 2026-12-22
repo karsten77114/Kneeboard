@@ -4,8 +4,11 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
-const SRC = readFileSync(new URL('../js/views/notice-board.js', import.meta.url), 'utf8')
-  .replace(/^export /gm, '')
+// vm 不支援 import：把 access.js 併入同一份原始碼，仍測真實的 workerFetch
+const source = file => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const SRC = 'const storage = { get: () => null, set() {} };\n'
+  + source('../js/services/access.js') + '\nconst WORKER_BASE = WORKER;\n'
+  + source('../js/views/notice-board.js')
   + '\n;globalThis.__nb = { fetchNotices: _fetch, getNotices: () => _notices };';
 
 function load(fetchImpl) {
@@ -107,4 +110,10 @@ test('失敗後重試可恢復', async () => {
   await list.retry.onclick();
   assert.deepEqual(Array.from(nb.getNotices(), x => x.id), ['b', 'd', 'a', 'c']);
   assert.doesNotMatch(list.innerHTML, /重試/);
+});
+
+test('後端要求通行碼時，提示到設定輸入', async () => {
+  const { nb, list } = load(async () => json({ error: 'passcode_required' }, { status: 401 }));
+  await nb.fetchNotices();
+  assertFailureUi(list, /需要通行碼/);
 });

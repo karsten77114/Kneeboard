@@ -122,7 +122,11 @@ def post_import(base_url, token, payload):
 def fetch_notices(base_url, token):
     req = urllib.request.Request(
         base_url.rstrip("/") + "/api/notices",
-        headers={"Accept": "application/json", "User-Agent": "kneeboard-import-notice/1"},
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "kneeboard-import-notice/1",
+        },
     )
     data = _request(req, token)
     if isinstance(data, dict):

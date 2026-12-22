@@ -277,3 +277,33 @@ test('ELB 並行 token 過期只重新登入一次', async () => {
   await Promise.all([1, 2, 3].map(() => api.elbQuery('x', {}, 'elb')));
   assert.equal(logins, 1);
 });
+
+test('ELB：同一架飛機同時要求只載入一次', async () => {
+  let states = 0;
+  store.setAuth('elb', { token: 'tok', status: 'ok' });
+  globalThis.fetch = async (u, init) => {
+    if (/getAircraftState/.test(String(init?.body))) states++;
+    return json({ aircraftIdentifier: 'B-58201', deferredDefects: [], notesToCrew: [], closedFlights: [], facets: [] });
+  };
+  await Promise.all([api.preloadElbForFlight('B58201'), api.preloadElbForFlight('B-58201')]);
+  assert.equal(states, 1);
+  assert.equal(store.elbData.reg, 'B-58201');
+  await api.preloadElbForFlight('B58201');
+  assert.equal(states, 2);   // 完成後仍可手動重查
+});
+
+test('通行碼：前端與真實 Worker 串接，錯的不存、對的才放行', async () => {
+  const access = await import('../js/services/access.js');
+  const env = { APP_PASSCODE: 'test-passcode-123' };
+  globalThis.fetch = (url, init) => worker.fetch(new Request(url, init), env, {});
+  const lists = () => api.requestJson(`${access.WORKER}/flights`);
+
+  await assert.rejects(lists(), e => e.passcode === true && !e.offline);
+  await assert.rejects(access.saveAccessKey('wrong'), /不正確/);
+  await assert.rejects(access.saveAccessKey('中文通行碼'), /英文、數字/);
+  assert.equal(access.hasAccessKey(), false);
+
+  await access.saveAccessKey(' test-passcode-123 ');
+  assert.equal(access.hasAccessKey(), true);
+  assert.notEqual((await lists()).data?.error, 'passcode_required');   // 已通過，改由端點本身檢查參數
+});

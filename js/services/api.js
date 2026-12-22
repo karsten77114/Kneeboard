@@ -3,7 +3,7 @@ import store from '../store.js';
 import { parseMetarForWidget, normalizeReg } from '../utils.js';
 import { putBriefing, getBriefing, putWx, getWx, putElb, getElb } from './cache.js';
 
-const WORKER = 'https://jx-briefing.karsten77114.workers.dev';
+import { WORKER, workerFetch } from './access.js';
 
 // ── 共用請求 ─────────────────────────────────────────────────────
 // 連不上（斷線、逾時、SW 回的 503 offline）一律丟 offline=true 的錯誤，
@@ -18,9 +18,9 @@ function _offlineError() {
 export async function requestJson(url, init = {}, timeoutMs = 20000) {
   let resp, text;
   try {
-    resp = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    resp = await workerFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     text = await resp.text();
-  } catch { throw _offlineError(); }
+  } catch (e) { throw e.passcode ? e : _offlineError(); }
   let data = null;
   try { data = JSON.parse(text); } catch { /* 非 JSON */ }
   if (resp.status === 503 && data?.error === 'offline') throw _offlineError();
@@ -461,9 +461,18 @@ export async function getFlightDetails(flight, token) {
 // 任何失敗都退回該機號的離線快取（標 cache）；沒有快取才顯示錯誤。
 let _elbSeq = 0;   // 只讓最後一次查詢寫入，避免慢的舊機號蓋掉新機號
 
-export async function preloadElbForFlight(rawReg) {
-  if (!rawReg) return;
+let _elbInflight = null;   // { reg, promise }：查詢航班與簡報頁會同時要同一架，共用一次載入（約 60 個請求）
+export function preloadElbForFlight(rawReg) {
+  if (!rawReg) return Promise.resolve();
   const reg = normalizeReg(rawReg);
+  if (_elbInflight?.reg === reg) return _elbInflight.promise;
+  const job = { reg };
+  _elbInflight = job;   // 必須先登記：載入一開始就會 emit 重繪，重繪又會呼叫這裡
+  job.promise = Promise.resolve().then(() => _loadElb(reg)).finally(() => { if (_elbInflight === job) _elbInflight = null; });
+  return job.promise;
+}
+
+async function _loadElb(reg) {
   const seq = ++_elbSeq;
   const commit = data => { if (seq === _elbSeq) store.setElbData(data); };
 
@@ -527,7 +536,7 @@ export async function preloadElbForFlight(rawReg) {
 // ── Settings: credentials stay in the backend; only session tokens are cached. ──
 const _accountOperations = new Map();
 export async function fetchAccountStatus() {
-  const response = await fetch(`${WORKER}/api/accounts/status`, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+  const response = await workerFetch(`${WORKER}/api/accounts/status`, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error('無法讀取帳號設定');
   return response.json();
 }
@@ -549,11 +558,11 @@ export function updateAccountCredentials(service, credentials) {
     if (service === 'lido' && _lidoLoginInflight) await _lidoLoginInflight;
     let response;
     try {
-      response = await fetch(`${WORKER}/api/accounts/${service}`, {
+      response = await workerFetch(`${WORKER}/api/accounts/${service}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(credentials), signal: AbortSignal.timeout(60000),
       });
-    } catch { throw new Error('儲存結果尚未確認，請重新連線確認。若仍無法連線，請稍後再試。'); }
+    } catch (e) { if (e.passcode) throw e; throw new Error('儲存結果尚未確認，請重新連線確認。若仍無法連線，請稍後再試。'); }
     let data;
     try { data = await response.json(); }
     catch { throw new Error('儲存結果尚未確認，請重新連線確認。'); }
@@ -579,13 +588,14 @@ export function reconnectAccount(service) {
     try {
       const token = service === 'lido' ? await lidoLogin() : await elbLogin();
       if (service === 'lido') {
-        const response = await fetch(`${WORKER}/flights?date=${new Date().toISOString().slice(0, 10)}&sessionToken=${encodeURIComponent(token)}`);
+        const response = await workerFetch(`${WORKER}/flights?date=${new Date().toISOString().slice(0, 10)}&sessionToken=${encodeURIComponent(token)}`);
         const flights = await response.json();
         if (!response.ok || !Array.isArray(flights)) throw new Error('Invalid flight list');
       }
       saveAccountSession(service, token);
-    } catch {
+    } catch (e) {
       store.setAuth(service, { status: 'error' });
+      if (e.passcode) throw e;
       throw new Error('重新連線失敗，請確認網路或更新帳密後再試');
     }
   });

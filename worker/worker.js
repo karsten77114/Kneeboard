@@ -1,4 +1,5 @@
 import { AccountVault, resolveSavedCredentials, handleAccounts } from './accounts.js';
+import { checkAccess } from './access.js';
 export { AccountVault };
 
 // Kneeboard — Cloudflare Worker
@@ -11,14 +12,9 @@ const LIDO_DWR_URL = `${LIDO_BASE}/lido/las/dwr/call/plaincall/LoginBean.login.d
 const LIDO_API_BASE = `${LIDO_BASE}/lido/lcb/ui`;
 
 // 允許的 CORS 來源
-const ALLOWED_ORIGINS = [
-  'https://karsten77114.github.io',
-  'https://karsten77114.github.io/kneeboard',
-  'http://localhost',
-  'http://localhost:3000',
-  'http://localhost:7788',
-  'http://127.0.0.1',
-];
+const SITE_ORIGIN = 'https://karsten77114.github.io';
+// 必須完整比對：前綴比對會放行 karsten77114.github.io.example.com
+const isAllowedOrigin = o => o === SITE_ORIGIN || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/.test(o);
 
 function corsHeaders(origin) {
   // file:// 頁面送出的 origin 是字串 "null"，直接允許（個人工具，安全無虞）
@@ -26,15 +22,15 @@ function corsHeaders(origin) {
     return {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-App-Key',
       'Access-Control-Max-Age': '86400',
     };
   }
-  const allowed = ALLOWED_ORIGINS.some(o => origin.startsWith(o));
+  const allowed = isAllowedOrigin(origin);
   return {
-    'Access-Control-Allow-Origin': allowed ? origin : ALLOWED_ORIGINS[0],
+    'Access-Control-Allow-Origin': allowed ? origin : SITE_ORIGIN,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-App-Key',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -1901,6 +1897,9 @@ async function handleRequest(request, env) {
   }
 
   try {
+    const denied = await checkAccess(request, env, headers);
+    if (denied) return denied;
+
     if (url.pathname.startsWith('/api/accounts/')) {
       return handleAccounts(request, env, headers, async (service, username, password) => {
         if (service === 'elb') return elbHttpLogin({ ...env, ELB_USER: username, ELB_PASS: password });

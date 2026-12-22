@@ -4,6 +4,7 @@
 
 import store from '../store.js';
 import { toICAO } from '../utils.js';
+import { extractShapes, shapeLabel, splitNotams, notamBody, unwrapLons } from '../notam-parse.js';
 
 // ── Airport lat/lon for great-circle route drawing ───────────────────
 const _APT_LL = {
@@ -204,6 +205,7 @@ function _render(container) {
 
       /* Leaflet overrides */
       .leaflet-container { background: #e8e4df; }
+      .notam-page .leaflet-tile-pane { filter: saturate(.45) brightness(1.04); }  /* 底圖淡化，凸顯 NOTAM 與航線 */
       .leaflet-bar a { background: #fff !important; color: #555 !important; border-bottom: 1px solid #ccc !important; }
       .leaflet-control-attribution { background: rgba(255,255,255,0.75) !important; color: #888 !important; font-size: 9px !important; }
       .leaflet-popup-content-wrapper { background: #fff; color: #222; border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.2); }
@@ -247,9 +249,12 @@ function _initMap() {
   if (!el || _map) return;
 
   _map = L.map('notam-map', { center: [23.8, 121.0], zoom: 5, zoomControl: true });
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>',
-    subdomains: 'abcd', maxZoom: 19,
+  // OSM 官方圖磚：免 API key（CARTO 已改為需要 key）。
+  // 使用規範要求送出 Referer、顯示版權標示，且不可預先批次下載。
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19,
+    referrerPolicy: 'strict-origin-when-cross-origin',
   }).addTo(_map);
 
   _routeLG = L.layerGroup().addTo(_map);
@@ -348,82 +353,40 @@ function _greatCircle(lat1, lon1, lat2, lon2, n) {
 function _parseNotams(text) {
   // LIDO NOTAM bulletin 內含 <b>...</b> 等 HTML 標籤，先清除
   const clean = text.replace(/<\/?[a-z][^>]*>/gi, '');
-  const blocks = _splitNotams(clean);
-  return blocks.map(b => _parseOneNotam(b.id, b.text)).filter(n => n.points.length || n.circles.length);
-}
-
-function _splitNotams(text) {
-  // NOTAM IDs: e.g. A1234/26, 1A1278/26, SX0007/26, 1J4898/26
-  // Match a short alphanum prefix + digits / 2-digit year
-  const re = /(?:^|\n)([A-Z0-9]{1,4}\d{1,5}\/\d{2})\b/g;
-  const positions = [];
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    positions.push({ id: m[1].trim(), pos: m.index });
+  const out = [], count = new Map(), seen = new Set();
+  for (const b of splitNotams(clean)) {
+    const n = _parseOneNotam(b.id, b.text);
+    if (!n.shapes.length && !n.warnings.length) continue;
+    // 同一則會在多個機場段落重複列出：內容相同只留一份；編號相同但內容不同則加序號，
+    // 否則圖層互相覆蓋，取消勾選也關不掉
+    const sig = n.id + JSON.stringify(n.shapes) + n.excerpt;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    const k = (count.get(n.id) || 0) + 1;
+    count.set(n.id, k);
+    if (k > 1) n.id = `${n.id} (${k})`;
+    out.push(n);
   }
-
-  if (!positions.length) {
-    // No IDs found — treat entire text as one anonymous block
-    return [{ id: 'NOTAM', text }];
-  }
-
-  const blocks = [];
-  for (let i = 0; i < positions.length; i++) {
-    const start = positions[i].pos;
-    const end   = i + 1 < positions.length ? positions[i+1].pos : text.length;
-    blocks.push({ id: positions[i].id, text: text.substring(start, end).trim() });
-  }
-  return blocks;
+  return out;
 }
 
 function _parseOneNotam(id, text) {
   // 取本則「乾淨內文」：切掉尾端屬於「下一則」的置中段名標題與分隔線
   // （LIDO 公告每則前面都有「段名 + ----」標題，會被吃進前一則尾巴，
   //   尤其 VAA 火山段名會讓軍事 NOTAM 被誤判成火山）
-  const body = _notamBody(text);
+  const body = notamBody(text);
   const cat  = _classifyNotam(body);
   const alt  = _parseAltitude(body);
   const vld  = _parseValidity(body);
-  const { points, circles } = _extractCoords(body);
+  const { shapes, warnings } = extractShapes(body);
   text = body;
-
-  // Shape label
-  let shapeLabel = '';
-  if (circles.length && !points.length) {
-    shapeLabel = circles.map(c => `圓 ${c.radiusNM}NM`).join(' + ');
-  } else if (points.length === 1 && !circles.length) {
-    shapeLabel = `點位 ×1`;
-  } else if (points.length > 1) {
-    shapeLabel = `多邊形・${points.length} 頂點`;
-  }
-  if (circles.length && points.length) {
-    shapeLabel = `多邊形 ${points.length}・圓 ${circles[0].radiusNM}NM`;
-  }
 
   // Short excerpt of text for popup
   const excerpt = text
     .replace(/[A-Z]\)\s*/g, ' ').replace(/\s{2,}/g, ' ').trim()
     .slice(0, 600);
 
-  return { id, cat, alt, vld, points, circles, shapeLabel, excerpt };
-}
-
-// 取本則 NOTAM 的乾淨內文：
-// 公告每則前面有「（置中）段名 + 分隔線(----/====)」標題，這標題屬於「下一則」，
-// 但區塊切割是「本則編號 → 下一則編號」，導致下一則的標題被吃進本則尾巴。
-// 作法：切到本則第一條分隔線為止；若分隔線上一行是（前面隔著空行的）段名標題，一併移除。
-function _notamBody(text) {
-  const lines = text.split('\n');
-  let cut = lines.length;
-  for (let i = 0; i < lines.length; i++) {
-    if (/^[ \t]*[-=]{5,}[ \t]*$/.test(lines[i])) { cut = i; break; }
-  }
-  let end = cut;
-  if (end - 1 >= 0 && lines[end - 1].trim() !== '' &&
-      (end - 2 < 0 || lines[end - 2].trim() === '')) {
-    end = end - 1;  // 丟掉分隔線正上方那行置中段名（屬於下一則）
-  }
-  return lines.slice(0, end).join('\n').trim();
+  return { id, cat, alt, vld, shapes, warnings, shapeLabel: shapeLabel(shapes), excerpt };
 }
 
 // Classify by Q-code then keywords
@@ -475,67 +438,10 @@ function _parseAltitude(text) {
 function _parseValidity(text) {
   const b = text.match(/\bB\)\s*(\d{10})/);
   const c = text.match(/\bC\)\s*(\d{10}|PERM)/i);
-  return { from: b?.[1] || null, to: c?.[1] || 'PERM' };
-}
-
-// Extract coordinate pairs and Q-line circles
-function _extractCoords(text) {
-  const points = [];
-  const circles = [];
-
-  // Q-line circles: .../NNNNNS EEEEEEE E NNN (radius in NM)
-  const qRe = /Q\).+?\/(\d{4,6})([NS])(\d{5,7})([EW])(\d{3})/g;
-  let m;
-  while ((m = qRe.exec(text)) !== null) {
-    const lat = _parseCoord(m[1], m[2]);
-    const lon = _parseCoord(m[3], m[4]);
-    const nm  = parseInt(m[5]);
-    if (lat != null && lon != null && nm > 0) circles.push({ lat, lon, radiusNM: nm });
-  }
-
-  // Coordinate pairs: DDMMSS.ssN DDDMMSS.ssE（數字在前，如 241554N 1203715E）
-  const cpRe = /(\d{4,9}(?:\.\d+)?)([NS])\s*[\/]?\s*(\d{5,10}(?:\.\d+)?)([EW])/g;
-  while ((m = cpRe.exec(text)) !== null) {
-    const lat = _parseCoord(m[1], m[2]);
-    const lon = _parseCoord(m[3], m[4]);
-    if (lat != null && lon != null) points.push([lat, lon]);
-  }
-
-  // 字母在前格式（VAAC 火山諮詢常見，如 PSN: N3136 E13039）
-  const cpRe2 = /\b([NS])(\d{4,6}(?:\.\d+)?)\s*[\/]?\s*([EW])(\d{5,7}(?:\.\d+)?)\b/g;
-  while ((m = cpRe2.exec(text)) !== null) {
-    const lat = _parseCoord(m[2], m[1]);
-    const lon = _parseCoord(m[4], m[3]);
-    if (lat != null && lon != null) points.push([lat, lon]);
-  }
-
-  return { points, circles };
-}
-
-function _parseCoord(val, dir) {
-  const dotIdx = val.indexOf('.');
-  const intPart = dotIdx >= 0 ? val.substring(0, dotIdx) : val;
-  const fracStr = dotIdx >= 0 ? val.substring(dotIdx) : '';
-  const len = intPart.length;
-  let deg, min, sec;
-
-  if (len === 4 || len === 5) {
-    const dLen = len === 4 ? 2 : 3;
-    deg = parseInt(intPart.substring(0, dLen));
-    min = parseFloat(intPart.substring(dLen) + fracStr);
-    sec = 0;
-  } else if (len === 6 || len === 7) {
-    const dLen = len === 6 ? 2 : 3;
-    deg = parseInt(intPart.substring(0, dLen));
-    min = parseInt(intPart.substring(dLen, dLen + 2));
-    sec = parseFloat(intPart.substring(dLen + 2) + fracStr);
-  } else {
-    return null;
-  }
-
-  let res = deg + (min / 60) + (sec / 3600);
-  if (dir === 'S' || dir === 'W') res = -res;
-  return res;
+  if (b) return { from: b[1], to: c?.[1] || 'PERM' };
+  // LIDO 格式：1P6482/26  VALID: 2612212345 - 2612220526
+  const v = text.match(/\bVALID:\s*(\d{10})\s*-\s*(\d{10}|PERM|UFN)/i);
+  return { from: v?.[1] || null, to: v?.[2] || null };
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -567,35 +473,25 @@ function _buildLayer(n) {
   const group = L.layerGroup();
   const isVolcano = n.cat === 'volcanic';
 
-  // 經度對齊航路框架（解決太平洋換日線）
-  const pts = n.points.map(p => [p[0], _wrapLon(p[1])]);
+  const bind = l => l.bindPopup(popup, { maxWidth: 340 }).addTo(group);
+  const volcano = latlng => { if (isVolcano) _volcanoMarker(latlng, popup).addTo(group); };
 
-  if (n.circles.length) {
-    for (const circ of n.circles) {
-      const center = [circ.lat, _wrapLon(circ.lon)];
-      L.circle(center, { ...opts, radius: circ.radiusNM * 1852 })
-        .bindPopup(popup, { maxWidth: 340 }).addTo(group);
-      if (isVolcano) _volcanoMarker(center, popup).addTo(group);
+  for (const s of n.shapes) {
+    if (s.type === 'circle') {
+      const center = [s.center[0], _wrapLon(s.center[1])];
+      bind(L.circle(center, { ...opts, radius: s.radiusNM * 1852, ...(s.approx ? { dashArray: '6 5', fillOpacity: 0.1 } : {}) }));
+      volcano(center);
+      continue;
     }
-  }
-  if (pts.length > 2) {
-    L.polygon(pts, opts).bindPopup(popup, { maxWidth: 340 }).addTo(group);
-    if (isVolcano) _volcanoMarker(_centroid(pts), popup).addTo(group);
-  } else if (pts.length === 2) {
-    L.polyline(pts, { color: c.color, weight: 2.5 })
-      .bindPopup(popup, { maxWidth: 340 }).addTo(group);
-    if (isVolcano) _volcanoMarker(_centroid(pts), popup).addTo(group);
-  } else if (pts.length === 1) {
-    if (isVolcano) {
-      _volcanoMarker(pts[0], popup).addTo(group);
-    } else {
-      L.circleMarker(pts[0], { ...opts, radius: 6, fillOpacity: 0.9 })
-        .bindPopup(popup, { maxWidth: 340 }).addTo(group);
-    }
+    // 第一點對齊航路，其餘逐點接續（整個圖形不會被換日線切開）
+    const pts = unwrapLons(s.pts, _refLon);
+    if (s.type === 'polygon') bind(L.polygon(pts, opts));
+    else if (s.type === 'line') bind(L.polyline(pts, { color: c.color, weight: 2.5, ...(s.widthNM ? { dashArray: '8 5' } : {}) }));
+    else if (!isVolcano) bind(L.circleMarker(pts[0], { ...opts, radius: 6, fillOpacity: 0.9 }));
+    volcano(s.type === 'point' ? pts[0] : _centroid(pts));
   }
 
-  if (!n.circles.length && !pts.length) return null;
-  return group;
+  return n.shapes.length ? group : null;
 }
 
 // 火山符號標記（🌋），用於 VAA/火山類別 NOTAM 的位置
@@ -626,6 +522,7 @@ function _buildPopup(n) {
     <span class="notam-popup-badge" style="background:${c.color}">${c.label}</span>
   </div>
   ${n.shapeLabel ? `<div class="notam-popup-row">${n.shapeLabel}</div>` : ''}
+  ${n.warnings.map(w => `<div class="notam-popup-row" style="color:#b45309;font-weight:700">⚠️ ${w}</div>`).join('')}
   ${n.alt         ? `<div class="notam-popup-row">高度：${n.alt}</div>` : ''}
   ${validStr      ? `<div class="notam-popup-row" style="color:var(--text3)">生效：${validStr}</div>` : ''}
   <div class="notam-popup-text">${n.excerpt}</div>`;
@@ -679,7 +576,8 @@ function _renderList() {
             <input type="checkbox" class="notam-item-cb" ${_visible.has(n.id) ? 'checked' : ''} data-id="${n.id}">
             <div class="notam-item-body">
               <div class="notam-item-id">${n.id}</div>
-              <div class="notam-item-sub">${n.shapeLabel}${n.alt ? ' · ' + n.alt : ''}</div>
+              <div class="notam-item-sub">${n.shapeLabel || '未繪製'}${n.alt ? ' · ' + n.alt : ''}</div>
+              ${n.warnings.map(w => `<div class="notam-item-sub" style="color:#f59e0b">⚠️ ${w}</div>`).join('')}
             </div>
           </label>`).join('')}
       </div>

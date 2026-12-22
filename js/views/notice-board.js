@@ -2,7 +2,7 @@
 // 資料來源：Cloudflare Worker KV（/api/notices）
 // AI 分析：Gemini Flash，由 Worker 呼叫
 
-const WORKER_BASE = 'https://jx-briefing.karsten77114.workers.dev';
+import { WORKER as WORKER_BASE, workerFetch } from '../services/access.js';
 
 // 來源（第一排 chip）
 const SOURCE_META = {
@@ -71,8 +71,9 @@ async function _fetch() {
   try {
     let res;
     try {
-      res = await fetch(`${WORKER_BASE}/api/notices`, { signal: AbortSignal.timeout(20000) });
-    } catch {
+      res = await workerFetch(`${WORKER_BASE}/api/notices`, { signal: AbortSignal.timeout(20000) });
+    } catch (e) {
+      if (e.passcode) fail(e.message);
       fail('網路連線失敗，無法載入公告');
     }
     let raw = null;

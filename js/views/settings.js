@@ -1,5 +1,6 @@
 import store from '../store.js';
 import { fetchAccountStatus, updateAccountCredentials, reconnectAccount } from '../services/api.js';
+import { checkAccessKey, saveAccessKey, hasAccessKey } from '../services/access.js';
 
 let unsubscribe;
 const pending = new Set();
@@ -18,6 +19,16 @@ export function mount(container) {
     <h1>帳號與連線</h1>
     <p class="settings-intro">管理 Kneeboard 使用的 LIDO 與 ELB 帳密。</p>
     <div class="settings-note">先在官方系統更改密碼，再在此更新 Kneeboard。這裡不會變更官方密碼。<br>新帳密驗證成功才會儲存；驗證失敗時，原設定保持不變。</div>
+    <article class="account-card" id="access-card">
+      <header><h2>通行碼</h2><span class="account-connection" role="status">確認中…</span></header>
+      <form autocomplete="off">
+        <label for="access-key">後端通行碼</label>
+        <div class="account-password"><input id="access-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="128"></div>
+        <p class="field-hint">每台裝置輸入一次，會存在這台裝置。</p>
+        <div class="account-actions"><button type="submit" class="btn btn-primary">驗證並儲存</button></div>
+        <p class="account-result" role="status" aria-live="polite"></p>
+      </form>
+    </article>
     <p id="account-status-message" role="status"></p>
     ${['lido', 'elb'].map(service => `<article class="account-card" data-service="${service}">
       <header><h2>${service.toUpperCase()}</h2><span class="account-connection" role="status">尚未驗證</span></header>
@@ -40,7 +51,7 @@ export function mount(container) {
   </section>`;
   container.scrollTop = 0;
   const updateStatus = () => {
-    for (const card of container.querySelectorAll('.account-card')) {
+    for (const card of container.querySelectorAll('.account-card[data-service]')) {
       const status = store.auth[card.dataset.service]?.status || 'idle';
       const label = card.querySelector('.account-connection');
       label.textContent = STATUS[status] || STATUS.idle;
@@ -49,17 +60,22 @@ export function mount(container) {
   };
   unsubscribe = store.subscribe(updateStatus);
   updateStatus();
-  fetchAccountStatus().then(data => {
+  _mountAccess(container.querySelector('#access-card'));
+  const loadStatus = () => fetchAccountStatus().then(data => {
     if (!container.querySelector('.account-settings')) return;
-    for (const card of container.querySelectorAll('.account-card')) {
+    for (const card of container.querySelectorAll('.account-card[data-service]')) {
       const status = data[card.dataset.service];
       card.querySelector('.account-updated').textContent = status?.configured ? `上次更新：${timestamp(status.updatedAt)}` : '尚未設定，請聯絡維護者';
     }
-  }).catch(() => {
     const message = container.querySelector('#account-status-message');
-    if (message) message.textContent = '暫時無法讀取設定狀態，請確認網路後再試。';
+    if (message) message.textContent = '';
+  }).catch(error => {
+    const message = container.querySelector('#account-status-message');
+    if (message) message.textContent = error.passcode ? '請先輸入通行碼，才能讀取帳號設定。' : '暫時無法讀取設定狀態，請確認網路後再試。';
   });
-  for (const card of container.querySelectorAll('.account-card')) {
+  loadStatus();
+  container.querySelector('#access-card').addEventListener('access-saved', loadStatus);
+  for (const card of container.querySelectorAll('.account-card[data-service]')) {
     const service = card.dataset.service;
     const form = card.querySelector('form');
     const result = card.querySelector('.account-result');
@@ -116,6 +132,27 @@ export function mount(container) {
     };
     card.querySelector('.reconnect').onclick = () => run(() => reconnectAccount(service), () => { result.textContent = '已使用後端儲存的帳密重新連線。'; });
   }
+}
+function _mountAccess(card) {
+  const label = card.querySelector('.account-connection'), result = card.querySelector('.account-result');
+  const form = card.querySelector('form'), input = card.querySelector('input'), button = card.querySelector('button');
+  const show = ({ required, ok }) => {
+    label.textContent = !required ? '後端未啟用' : ok ? '已通過' : hasAccessKey() ? '通行碼已失效' : '需要輸入';
+    label.dataset.status = !required ? 'idle' : ok ? 'ok' : 'error';
+  };
+  checkAccessKey().then(show).catch(() => { label.textContent = '無法確認'; });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    button.disabled = true; result.textContent = '';
+    try {
+      await saveAccessKey(input.value);
+      input.value = '';
+      show({ required: true, ok: true });
+      result.textContent = '已儲存在這台裝置。'; result.dataset.kind = 'success';
+      card.dispatchEvent(new Event('access-saved'));
+    } catch (error) { result.textContent = error.message; result.dataset.kind = 'error'; }
+    finally { button.disabled = false; }
+  };
 }
 export function unmount(container) {
   unsubscribe?.(); unsubscribe = null;

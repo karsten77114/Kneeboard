@@ -523,7 +523,8 @@ function _shiftSbDate(delta) {
 async function _doSbSearch({ switchTab = true, silent = false } = {}) {
   if (_sbSearching) return;
   const input  = searchbarEl.querySelector('#sb-flt-input');
-  const flight = (input?.value || '').trim().replace(/^JX/i, '');
+  // LIDO 班號至少三碼：JX2 要以 002 查詢，否則會查無班表
+  const flight = (input?.value || '').trim().replace(/^JX/i, '').replace(/^\d{1,2}$/, n => n.padStart(3, '0'));
   if (!flight) {
     if (!silent) { showToast('請輸入班號'); input?.focus(); }
     return;

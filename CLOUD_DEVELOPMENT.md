@@ -32,6 +32,7 @@ python3 -m http.server 8000
 
 ## 安全
 
+- 後端通行碼 `APP_PASSCODE`（Worker secret，規則在 `worker/access.js`）：未設定時不啟用。啟用順序：部署 Worker → 發布前端 → 各裝置更新 → 設定 secret → 各裝置到「設定」輸入。
 - Secrets 一律由環境注入（CI secrets、雲端環境變數），不 commit、不寫進 repo。
 - 不複製正式環境資料到雲端或 repo。
 - 本 CI 只做 check 與 test，**不部署**；發布維持既有經 Git 提交與推送的流程。

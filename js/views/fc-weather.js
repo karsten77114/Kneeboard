@@ -4,7 +4,7 @@ import storage from '../services/storage.js';
 import { fetchAtis, preloadMetarForFlight, requestJson } from '../services/api.js';
 import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel } from '../utils.js';
 
-const WORKER = 'https://jx-briefing.karsten77114.workers.dev';
+import { WORKER, workerFetch } from '../services/access.js';
 
 // ── Navigation model ─────────────────────────────────────────────
 // Weather = vertical dashboard (default). Tap a tool card to open its full
@@ -776,7 +776,7 @@ function _renderChart(panel) {
   const date = m ? m[4] + (monthMap[m[3].toLowerCase()] || '00') + m[2].padStart(2,'0') : (b.date || '');
 
   // Fetch chart list
-  fetch(`${WORKER}/charts?sessionToken=${encodeURIComponent(token)}&flight=${flight}&date=${date}&legId=${encodeURIComponent(b.legId)}`, { signal: AbortSignal.timeout(30000) })
+  workerFetch(`${WORKER}/charts?sessionToken=${encodeURIComponent(token)}&flight=${flight}&date=${date}&legId=${encodeURIComponent(b.legId)}`, { signal: AbortSignal.timeout(30000) })
     .then(async r => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       _chartsData  = await r.json();
@@ -853,7 +853,7 @@ function _renderChartImage(panel, token, groupIdx, subIdx) {
     </div>`;
 
   const src = `${WORKER}/chart?sessionToken=${encodeURIComponent(token)}&legId=${encodeURIComponent(_chartsData.legId)}&cat=${encodeURIComponent(file.cat)}&fileId=${encodeURIComponent(file.fileId)}`;
-  fetch(src, { signal: AbortSignal.timeout(45000) })
+  workerFetch(src, { signal: AbortSignal.timeout(45000) })
     .then(async r => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const ct   = r.headers.get('content-type') || '';

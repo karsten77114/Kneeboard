@@ -285,3 +285,84 @@ body {
 
 /* ── Hidden util ──────────────────────────────────────────────── */
 .hidden { display: none !important; }
+
+/* ── NOTAM 停用設施摘要（Briefing）：藍＝導航台、紅＝跑道、橘＝進場；實心＝全時、空心＝分時段 ── */
+.nd-card { margin-bottom: 10px; }
+.nd-card summary {
+  list-style: none; min-height: 44px; padding: 10px 0; display: flex; align-items: center; gap: 12px;
+  -webkit-tap-highlight-color: transparent; cursor: pointer;
+}
+.nd-tabs { display: flex; gap: 4px; margin-bottom: 14px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--border); }
+.nd-tabs::-webkit-scrollbar { display: none; }
+.nd-tabs button {
+  flex: 1 0 auto; min-width: 50px; min-height: 52px; padding: 5px 5px 6px; background: none; border: 0; border-bottom: 3px solid transparent;
+  display: flex; flex-direction: column; align-items: center; gap: 1px; color: var(--text2); cursor: pointer;
+}
+.nd-tabs small { font-size: 10px; }
+.nd-tabs b { font-size: 14px; }
+.nd-tabs [aria-selected=true] { border-bottom-color: var(--gold); }
+.nd-tabs [aria-selected=true] b { color: var(--text); }
+.nd-tabs [aria-selected=true] small { color: var(--gold); }
+.nd-dots { display: flex; gap: 3px; height: 6px; }
+.nd-dot { width: 6px; height: 6px; border-radius: 50%; }
+.nd-dot-nav { background: #7dd3fc; } .nd-dot-rwy { background: #ef4444; } .nd-dot-app { background: #f59e0b; }
+.nd-dot.nd-hollow { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
+.nd-dot-nav { color: #7dd3fc; } .nd-dot-rwy { color: #ef4444; } .nd-dot-app { color: #f59e0b; }
+.nd-pane { padding-bottom: 6px; }
+.nd-pane[hidden] { display: none; }
+.nd-enr { display: flex; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.nd-enr:first-child { border-top: 0; padding-top: 0; }
+.nd-enr > b { width: 46px; flex: none; font-size: 15px; color: var(--text); }
+.nd-card summary::-webkit-details-marker { display: none; }
+.nd-chips { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; min-width: 0; }
+.nd-chip { display: inline-flex; flex-direction: column; align-items: center; padding: 4px 9px 5px; border-radius: 9px; background: rgba(56,189,248,.13); }
+.nd-chip b, .nd-navid { font-family: 'JetBrains Mono','SF Mono',monospace; font-size: 23px; line-height: 1.2; letter-spacing: 1px; color: #7dd3fc; }
+.nd-navid { font-size: 16px; }
+.nd-chip small { font-size: 11px; color: var(--text2); }
+.nd-groups { flex: 1; min-width: 0; display: grid; gap: 7px; }
+.nd-g { display: flex; align-items: flex-start; gap: 8px; }
+.nd-g > span { padding-top: 4px; width: 54px; flex: none; font-size: 12px; color: var(--text2); }
+.nd-g > div { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.nd-tag { font-family: 'JetBrains Mono','SF Mono',monospace; font-size: 15px; line-height: 1.3; padding: 1px 7px; border-radius: 6px; border: 1px solid transparent; white-space: nowrap; }
+.nd-tag small { display: block; font-size: 11px; font-weight: 600; line-height: 1.3; }
+.nd-g.nd-runway .nd-v-direct { color: #fff; background: #b91c1c; }
+.nd-g.nd-approach .nd-v-direct { color: #1c1300; background: #f59e0b; }
+.nd-g.nd-runway .nd-v-near, .nd-g.nd-runway .nd-v-check { color: #fca5a5; border-color: #dc2626; }
+.nd-g.nd-approach .nd-v-near, .nd-g.nd-approach .nd-v-check { color: #fbbf24; border-color: #d97706; }
+.nd-tag.nd-v-check { border-style: dashed; }
+.nd-g .nd-tag.nd-v-none { color: var(--text2); background: rgba(255,255,255,.05); font-weight: 500; }
+.nd-chip.nd-v-none { background: rgba(255,255,255,.05); }
+.nd-chip.nd-v-none b { color: var(--text2); }
+.nd-chip.nd-v-near, .nd-chip.nd-v-check { background: none; box-shadow: inset 0 0 0 1px #0ea5e9; }
+.nd-chip .nd-t { color: var(--text); }
+.nd-legend { display: flex; gap: 5px; }
+.nd-key { font-size: 11px; padding: 1px 7px; border-radius: 5px; border: 1px solid transparent; }
+.nd-key.nd-v-direct { color: var(--bg); background: var(--text); }
+.nd-key.nd-v-near { color: var(--text); border-color: var(--text2); }
+.nd-key.nd-v-none { color: var(--text2); background: rgba(255,255,255,.05); font-weight: 500; }
+.nd-n { flex: none; margin-left: auto; font-size: 13px; color: var(--text2); }
+.nd-src { font-size: 12px; font-weight: 400; color: var(--text2); }
+.nd-foot { font-size: 11px; color: var(--text2); padding-top: 8px; border-top: 1px solid var(--border); }
+.nd-none { font-size: 13px; color: var(--text2); padding: 6px 0; }
+/* 第二層：各項敘述 */
+.nd-card details details { padding-left: 12px; border-left: 2px solid var(--border); }
+.nd-card details details summary { flex-wrap: wrap; gap: 3px 8px; }
+.nd-card details details + details { border-top: 1px solid var(--border); }
+.nd-kind { font-size: 13px; font-weight: 700; margin: 12px 0 5px; color: var(--text2); }
+.nd-kind.nd-runway { color: #f87171; }
+.nd-kind.nd-approach { color: #f59e0b; }
+.nd-kind.nd-taxiway { color: #a3e635; }
+.nd-text { font-size: 13px; line-height: 1.55; color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.nd-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.nd-when { flex-basis: 100%; font-size: 12px; color: #7dd3fc; overflow-wrap: anywhere; }
+.nd-perm { font-size: 11px; font-weight: 700; color: #f87171; }
+.nd-hl-out { color: #f87171; }
+.nd-hl-fac { color: var(--text); }
+.nd-hl-time { color: #7dd3fc; font-weight: 600; }
+/* 第三層：NOTAM 原文 */
+.nd-raw {
+  margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: rgba(0,0,0,.3);
+  font-family: 'JetBrains Mono','SF Mono',monospace; font-size: 12px; line-height: 1.6; color: var(--text2);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto;
+}
+.nd-rawid { display: block; color: var(--gold); }

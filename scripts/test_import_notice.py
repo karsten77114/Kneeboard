@@ -60,6 +60,9 @@ class FakeApi:
                     self._send(200, api.post_result or {"ok": True, "saved": True, "action": "created", "notice_id": "n1"})
 
             def do_GET(self):
+                if self.headers.get("Authorization") != f"Bearer {TOKEN}":   # 啟用通行碼後，讀回也要帶 token
+                    self._send(401, {"error": "passcode_required"})
+                    return
                 self._send(200, {"notices": [{"id": api.get_id, "_source": {"sha256": api.get_hash}}]})
 
         self.server = HTTPServer(("127.0.0.1", 0), H)

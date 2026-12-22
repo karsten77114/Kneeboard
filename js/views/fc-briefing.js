@@ -2,6 +2,8 @@
 import store from '../store.js';
 import storage from '../services/storage.js';
 import { preloadElbForFlight, preloadMetarForFlight, fetchGate, fetchAirportWeather } from '../services/api.js';
+import { flightTimes, RANK } from '../notam-time.js';
+import { digestNotams, quickTags, navaidImpact } from '../notam-digest.js';
 import { fuelStr, weightPct, weightClass, weightColor, showToast, toICAO, localDepDate, metarObsTime, elbWarningHtml, normalizeReg, shouldLoadElb } from '../utils.js';
 import * as Gate from './fc-gate.js';
 
@@ -100,6 +102,104 @@ async function _autoFillGate() {
   }
 }
 
+// ── NOTAM 停用設施摘要 ───────────────────────────────────────────
+const _ndOpen = new Set();
+let _ndTab = '';
+let _ndCache = { text: null, digest: null };
+
+function _digest(text) {
+  if (_ndCache.text !== text) { _ndCache = { text, digest: digestNotams(text) }; _ndOpen.clear(); _ndTab = ''; }
+  return _ndCache.digest;
+}
+
+function _outageCard(d) {
+  const title = extra => `<div class="card-title" style="display:flex;justify-content:space-between;gap:8px"><span>停用設施 NOTAM</span>${extra}</div>`;
+  if (!d.notamText) {
+    return `<div class="card nd-card">${title('')}<div class="nd-none">此簡報沒有 NOTAM 資料，無法整理（不代表沒有停用設施）</div></div>`;
+  }
+  let g;
+  try { g = _digest(d.notamText); } catch { g = null; }
+  if (!g || !g.total) {
+    return `<div class="card nd-card">${title('')}<div class="nd-none">⚠️ NOTAM 無法解析，請直接查看原文</div></div>`;
+  }
+
+  const det = (k, summary, body) => `<details data-k="${_esc(k)}" ${_ndOpen.has(k) ? 'open' : ''}><summary>${summary}</summary>${body}</details>`;
+  // 在跳脫後的文字上標色：停用字眼、設施、時間
+  const mark = t => _esc(t).replace(
+    /(\bU\/S\b|\b(?:CLSD|CLOSED|CLOSURE|UNSERVICEABLE|UNSERVICEABILITY|OUT OF SERVICE|SUSPENDED|WITHDRAWN|DECOMMISSIONED|DOWNGRADED|NOT (?:AVBL|AVAILABLE)|UNAVAILABLE)\b)|(\b(?:RWYS?|RUNWAYS?|TWYS?) ?[A-Z]{0,2}\d{1,2}[LCR]?(?:\/\d{2}[LCR]?)?\b|\bTWY [A-Z]\b|\b(?:ILS|LOC|GP|PAPI|ALS|VORTAC|VOR\/DME|VOR|DME|NDB|TACAN)\b)|(\b\d{4} ?- ?\d{4}(?: ?UTC)?)/g,
+    (m, out, fac) => `<b class="${out ? 'nd-hl-out' : fac ? 'nd-hl-fac' : 'nd-hl-time'}">${m}</b>`);
+  const raw = e => `<div class="nd-raw"><b class="nd-rawid">${_esc(e.id)}</b>${mark(e.raw)}</div>`;
+  const perm = e => e.permanent ? '<span class="nd-perm">永久</span>' : '';
+
+  // 第一層：只放可直接輸入 FMS 的重點；第二層：各項敘述；第三層：NOTAM 原文
+  const flight = flightTimes(d.date, d.times?.std, d.times?.sta);
+  const VNAME = { direct: '直接影響', near: '間接影響', check: '待確認', none: '不影響' };
+  const navs = g.navaids.map(n => ({ ...n, r: navaidImpact(n, flight) })).sort((a, b) => RANK[b.r.v] - RANK[a.r.v]);
+  const chips = navs.map(n => `<span class="nd-chip nd-v-${n.r.v}" title="${VNAME[n.r.v]}"><b>${_esc(n.ident || '代碼？')}</b><small>${_esc(n.type)}${
+    n.partial ? '・部分' : ''}${n.items.some(e => e.permanent) ? '・永久' : ''}</small>${n.r.time ? `<small class="nd-t">${_esc(n.r.time)}</small>` : ''}</span>`).join('');
+  const navRows = g.navaids.map(n => det(`nav|${n.ident}|${n.items[0].id}`,
+    `<b class="nd-navid">${_esc(n.ident || '代碼不明')}</b><span class="nd-src">${_esc(n.type)}</span><span class="nd-src">${_esc(n.place)}</span>`,
+    n.items.map(raw).join(''))).join('');
+
+  // 同類設施合併成一行：「ILS  34L 34C 34R」；影響大的排前面
+  const groups = (tags, kind) => {
+    const by = new Map();
+    for (const t of tags) {
+      const [, type, id] = kind === 'runway' ? [, '跑道', t.label] : t.label.match(/^(.+) (\S+)$/);
+      by.set(type, [...(by.get(type) || []), `<b class="nd-tag nd-v-${t.v}" title="${VNAME[t.v]}">${_esc(id)}${t.time || t.v === 'check' ? `<small>${_esc(t.time || '待確認')}</small>` : ''}</b>`]);
+    }
+    return [...by].map(([type, ids]) => `<div class="nd-g nd-${kind}"><span>${_esc(type)}</span><div>${ids.join('')}</div></div>`).join('');
+  };
+  const KIND = [['runway', '跑道'], ['approach', '進場導引／燈光'], ['taxiway', '滑行道']];
+  const rows = a => KIND.filter(([k]) => a[k].length).map(([k, label]) => `
+    <div class="nd-kind nd-${k}">${label}</div>
+    ${a[k].map(e => det(`${a.role}|${a.icao}|${k}|${e.id}`,
+      `<span class="nd-text nd-clamp">${mark(e.text)}</span>${perm(e)}${e.when ? `<span class="nd-when">${_esc(e.when)}</span>` : ''}`,
+      raw(e))).join('')}`).join('');
+  const ROLE = { dep: 'DEP', dest: 'DEST', altn: 'ALTN', enr: 'ENR' };
+  const count = a => a.runway.length + a.approach.length + a.taxiway.length;
+  // 頁籤圓點：實心＝有直接影響，空心＝間接或待確認，沒有＝不影響
+  const worst = o => Math.max(o.more ? RANK.check : 0, 0, ...o.tags.map(t => RANK[t.v]));
+  const quick = a => {
+    const q = quickTags(a, flight), more = q.runway.more + q.approach.more;
+    const html = groups(q.runway.tags, 'runway') + groups(q.approach.tags, 'approach')
+      + (more ? `<div class="nd-src">另有 ${more} 項，請看細節</div>` : '');
+    return { html: html || '<div class="nd-src">跑道／進場未偵測到停用</div>', rwy: worst(q.runway), app: worst(q.approach) };
+  };
+  const more = (k, n, body) => n ? det(k, `<span class="nd-src">細節與原文（${n}）</span><span class="nd-n">›</span>`, body) : '';
+
+  const main = ['dep', 'dest', 'altn'].flatMap(r => g.airports.filter(a => a.role === r));
+  const shown = new Set(main.map(a => a.icao));
+  const enr = g.airports.filter(a => a.role === 'enr' && !shown.has(a.icao) && count(a));
+
+  const tabs = [{
+    k: 'nav', top: 'NAVAID', label: '導航台', nav: Math.max(0, ...navs.map(n => RANK[n.r.v])),
+    body: g.navaids.length ? `<div class="nd-chips">${chips}</div>${more('nav', g.navaids.length, navRows)}` : '<div class="nd-src">未偵測到停用導航台</div>',
+  }, ...main.map(a => {
+    const q = quick(a);
+    return { k: `${a.role}|${a.icao}`, top: ROLE[a.role], label: a.icao, rwy: q.rwy, app: q.app,
+      body: `<div class="nd-groups">${q.html}</div>${more(`ap|${a.role}|${a.icao}`, count(a), rows(a))}` };
+  })];
+  if (enr.length) {
+    const qs = enr.map(a => [a, quick(a)]);
+    tabs.push({ k: 'enr', top: 'ENR', label: '航路', rwy: Math.max(...qs.map(([, q]) => q.rwy)), app: Math.max(...qs.map(([, q]) => q.app)),
+      body: qs.map(([a, q]) => `<div class="nd-enr"><b>${_esc(a.icao)}</b><div class="nd-groups">${q.html}${more(`ap|enr|${a.icao}`, count(a), rows(a))}</div></div>`).join('') });
+  }
+  if (!tabs.some(t => t.k === _ndTab)) _ndTab = tabs[0].k;
+  const dot = (on, c, name) => on ? `<i class="nd-dot nd-dot-${c}${on === RANK.direct ? '' : ' nd-hollow'}" title="${name}"></i>` : '';
+
+  return `<div class="card nd-card">
+    ${title('<span class="nd-legend"><b class="nd-key nd-v-direct">直接</b><b class="nd-key nd-v-near">間接</b><b class="nd-key nd-v-none">不影響</b></span>')}
+    <div class="nd-tabs" role="tablist">${tabs.map(t => `
+      <button type="button" role="tab" data-tab="${_esc(t.k)}" aria-selected="${t.k === _ndTab}">
+        <small>${t.top}</small><b>${_esc(t.label)}</b>
+        <span class="nd-dots">${dot(t.nav, 'nav', '導航台停用')}${dot(t.rwy, 'rwy', '跑道停用')}${dot(t.app, 'app', '進場停用')}</span>
+      </button>`).join('')}</div>
+    ${tabs.map(t => `<div class="nd-pane" role="tabpanel" data-pane="${_esc(t.k)}" ${t.k === _ndTab ? '' : 'hidden'}>${t.body}</div>`).join('')}
+    <div class="nd-foot">${flight ? `依表定 ${_esc(d.times.std)} → ${_esc(d.times.sta)} 判讀` : '缺少航班時間，無法判讀時段'}・以 NOTAM 原文為準</div>
+  </div>`;
+}
+
 // ── Main render ──────────────────────────────────────────────────
 
 function _render(container) {
@@ -160,6 +260,9 @@ function _render(container) {
         <span style="margin-left:auto;color:var(--text3);font-size:12px">Gate · Terminal · ADS-B ›</span>
       </button>
 
+      <!-- NOTAM 停用設施摘要 -->
+      ${_outageCard(d)}
+
       <!-- ATC Route + MEL -->
       <div class="grid2" style="margin-bottom:10px">
         <div class="card">
@@ -199,6 +302,14 @@ function _render(container) {
   _loadWeather(dep, dest);
   _loadAirportWeather(dep, dest);
   _bindFuel(o);
+  // 展開狀態記在模組內，背景更新重繪時才不會自己收起來
+  container.querySelectorAll('.nd-tabs button').forEach(btn => btn.addEventListener('click', () => {
+    _ndTab = btn.dataset.tab;
+    container.querySelectorAll('.nd-tabs button').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
+    container.querySelectorAll('.nd-pane').forEach(p => { p.hidden = p.dataset.pane !== _ndTab; });
+  }));
+  container.querySelectorAll('.nd-card details').forEach(el =>
+    el.addEventListener('toggle', () => { el.open ? _ndOpen.add(el.dataset.k) : _ndOpen.delete(el.dataset.k); }));
   document.getElementById('brief-gate-btn')?.addEventListener('click', () => {
     _view = 'gate';
     _render(container);
