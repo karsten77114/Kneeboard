@@ -5,8 +5,8 @@ import * as Roster     from './views/roster.js';  // 保留 storage helpers（sa
 import * as PA         from './views/pa.js';
 import * as Tools      from './views/tools.js';
 import * as Settings   from './views/settings.js';
-import { fetchBriefing, ensureLido, preloadMetarForFlight, preloadElbForFlight } from './services/api.js';
-import { showToast, todayStr, toICAO, APP_VERSION } from './utils.js';
+import { fetchBriefing, getCachedBriefing, ensureLido, restoreSessions, preloadMetarForFlight, preloadElbForFlight } from './services/api.js';
+import { showToast, todayStr, toICAO, ageLabel, APP_VERSION } from './utils.js';
 import storage from './services/storage.js';
 
 // Roster tab 已移至 Logbook（個人資料集中管理）
@@ -39,12 +39,12 @@ function init() {
   // 但舊使用者 localStorage 可能仍殘留含明文密碼的 kb_pegasys_creds。
   storage.remove('pegasys_creds');
 
-  // 還原 Sunlight 高對比模式（駕駛艙強光）狀態
-  if (storage.get('sunlight_mode')) document.documentElement.classList.add('sunlight');
-  // ☀️ 切換鈕以事件委派綁在 topbar 上：topbar 每次 store emit 會重繪 innerHTML，
+  // Sunlight 模式已移除，清掉舊裝置殘留的設定
+  storage.remove('sunlight_mode');
+
+  // 事件委派綁在 topbar 上：topbar 每次 store emit 會重繪 innerHTML，
   // 委派綁定於容器本身，重繪後仍有效（無需隨每次 _renderTopBar 重掛）。
   topbarEl.addEventListener('click', e => {
-    if (e.target.closest('#sunlight-toggle')) _toggleSunlight();
     if (e.target.closest('#version-btn')) location.assign(new URL('update.html', document.baseURI));
   });
 
@@ -61,11 +61,22 @@ function init() {
   const hydrated = store.hydrate();
   if (hydrated) {
     _sbDate = String(store.flight?.date || '').replace(/-/g, '') || todayStr().replace(/-/g, '');
+    _renderTopBar();
     _renderSearchBar();
+    _renderSubbar();
     const inp = searchbarEl?.querySelector('#sb-flt-input');
     if (inp) inp.value = String(store.flight?.flightNumber || '').replace(/^JX/i, '');
   }
   _switchTab(hydrated ? 'flightcrew' : 'home');
+
+  // 還原到 Flight Crew 時 Home 不會 mount，連線驗證與天氣更新要在這裡啟動
+  if (hydrated) {
+    restoreSessions();
+    _refreshWx();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') { _updateFreshChip(); _refreshWx(); }
+  });
 
   store.subscribe(() => {
     _renderTopBar();
@@ -241,6 +252,7 @@ function _startClock() {
   _clockTimer = setInterval(() => {
     const el = document.getElementById('topbar-utc-time');
     if (el) el.textContent = _utcNow();
+    if (new Date().getUTCSeconds() === 0) _updateFreshChip();
   }, 1000);
 }
 
@@ -255,25 +267,14 @@ function _topbarBrand() {
   </button>`;
 }
 
-// Topbar 右側叢集：☀️ Sunlight 切換鈕 + UTC 時鐘
+// Topbar 右側：UTC 時鐘
 function _topbarRight() {
   return `<div class="topbar-right">
-    <button class="sunlight-toggle" id="sunlight-toggle"
-            aria-label="切換 Sunlight 高對比模式" title="Sunlight 模式">☀️</button>
     <div class="topbar-utc">
       <span class="topbar-utc-label">UTC</span>
       <span id="topbar-utc-time">${_utcNow()}</span>
     </div>
   </div>`;
-}
-
-// Sunlight 高對比模式切換：僅 toggle html.sunlight class + 存 localStorage +
-// toast，不觸發 store emit（避免 render 觸發 emit 的鐵則）。
-function _toggleSunlight() {
-  const on = !document.documentElement.classList.contains('sunlight');
-  document.documentElement.classList.toggle('sunlight', on);
-  storage.set('sunlight_mode', on);
-  showToast(on ? '☀️ Sunlight 模式' : '🌙 標準模式');
 }
 
 function _dateStr(d) {
@@ -298,7 +299,9 @@ function _renderTopBar() {
 
   const std = f.std || '';
   const sta = f.sta || '';
-  const times = [std, sta].filter(Boolean).join('→');
+  // 表定起訖（Zulu）；STA 早於 STD 表示跨 UTC 日
+  const nextDay = std && sta && sta < std ? '<sup>+1</sup>' : '';
+  const times = std || sta ? `${std || '—'} → ${sta || '—'}${nextDay}` : '';
   topbarEl.innerHTML = `
     ${_topbarBrand()}
     <div class="topbar-flight">
@@ -310,32 +313,50 @@ function _renderTopBar() {
           <span>${toICAO(f.dest) || ''}</span>
         </span>
       </div>
-      <div class="topbar-meta">
-        ${_freshnessChip()}
-        ${f.reg   ? `<span class="topbar-reg">${f.reg}</span>` : ''}
-        ${f.date  ? `<span class="topbar-date">${_dateStr(f.date)}</span>` : ''}
+      <div class="topbar-sched" title="表定起訖時間（UTC）">
+        ${f.date  ? `<span class="topbar-date">${_dateStr(f.date).slice(0, 5)}</span>` : ''}
         ${times   ? `<span class="topbar-times">${times}</span>` : ''}
+      </div>
+      <div class="topbar-meta">
+        <span id="topbar-fresh-slot">${_freshnessChip()}</span>
+        ${f.reg   ? `<span class="topbar-reg">${f.reg}</span>` : ''}
       </div>
     </div>
     ${_topbarRight()}`;
 }
 
-// C1：資料時效 chip — LIVE HHMMZ（綠）/ CACHED Xm（琥珀）。資料來源 store.briefing。
+// 目前航班相關機場（起訖、備降、航路）
+function _wxAirports(d) {
+  if (!d) return [];
+  return [...new Set([d.dep, d.dest,
+    d.ofp?.altnApt || d.ofp?.altn || d.altn || d.alternate,
+    ...(d.wxAirports || [])].filter(Boolean).map(toICAO))];
+}
+
+// 重抓超過 10 分鐘的 METAR/TAF（preload 內部會跳過仍新鮮的）
+function _refreshWx() {
+  const apts = _wxAirports(store.briefing);
+  if (apts.length) preloadMetarForFlight(apts).catch(() => {});
+}
+
+function _updateFreshChip() {
+  const slot = document.getElementById('topbar-fresh-slot');
+  if (slot) slot.innerHTML = _freshnessChip();
+}
+
+// C1：資料時效 chip — LIVE HHMMZ（綠，30 分鐘內抓的）/ CACHED Xm（琥珀）。資料來源 store.briefing。
+const LIVE_MAX_MIN = 30;
 function _freshnessChip() {
   const b = store.briefing;
   if (!b || !b._source || !b._fetchedAt) return '';
-  if (b._source === 'live') {
+  const mins = Math.max(0, Math.floor((Date.now() - b._fetchedAt) / 60000));
+  if (b._source === 'live' && mins < LIVE_MAX_MIN) {
     const d  = new Date(b._fetchedAt);
     const hh = String(d.getUTCHours()).padStart(2, '0');
     const mm = String(d.getUTCMinutes()).padStart(2, '0');
     return `<span class="topbar-fresh live">LIVE ${hh}${mm}Z</span>`;
   }
-  if (b._source === 'cache') {
-    const mins = Math.max(0, Math.floor((Date.now() - b._fetchedAt) / 60000));
-    const label = mins > 90 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
-    return `<span class="topbar-fresh cache">CACHED ${label}</span>`;
-  }
-  return '';
+  return `<span class="topbar-fresh cache">CACHED ${ageLabel(mins)}</span>`;
 }
 
 // 正規化班號為純數字，供 leg chip 高亮比對（"JX703" / "703" → "703"）
@@ -515,15 +536,15 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
   try {
     // ensureLido 無 token 時會自動向 Worker 重新登入（帳密在 secrets）
     const ready = await ensureLido();
-    if (!ready) {
+    // 登入不了（多半是沒網路）仍可開啟查過的航班
+    const data = ready ? await fetchBriefing(flight, date, '', '') : await getCachedBriefing(flight, date);
+    if (!data) {
       if (!silent) {
-        showToast('⚠ LIDO 連線失敗，已自動重試，請稍後再查詢一次');
+        showToast('⚠ LIDO 連線失敗，且沒有此航班的離線資料，請稍後再查詢');
         _switchTab('home');
       }
       return;
     }
-
-    const data = await fetchBriefing(flight, date, '', '');
     store.setBriefing(data);
     store.setFlight({
       legId:        data.legId,
@@ -539,22 +560,20 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
       date:         data.date,
     });
     storage.saveLastSearch({ flight, dep: data.dep, dest: data.dest });
-    showToast(silent ? `✈ 今日 JX${flight} 已自動載入` : `✅ JX${flight} 已載入`);
+    if (data._source === 'cache') showToast(`📴 無法連線，JX${flight} 顯示離線資料`);
+    else showToast(silent ? `✈ 今日 JX${flight} 已自動載入` : `✅ JX${flight} 已載入`);
     // 查詢成功自動進 Flight Crew（僅在 switchTab 時；silent auto-load 停在 Home）
     if (switchTab) _switchTab('flightcrew');
 
     // Background preloads
     const reg = data.aircraft?.registration || data.ofp?.reg || '';
-    if (reg && store.auth.elb.status === 'ok') preloadElbForFlight(reg).catch(() => {});
-    const wxApts = [data.dep, data.dest,
-      data.ofp?.altnApt || data.ofp?.altn || data.altn || data.alternate,
-      ...(data.wxAirports || [])].filter(Boolean).map(toICAO);
-    preloadMetarForFlight([...new Set(wxApts)]).catch(() => {});
+    if (reg) preloadElbForFlight(reg).catch(() => {});
+    _refreshWx();
   } catch (e) {
     if (e.message === 'session_expired') {
-      // token 已失效並清除，下次查詢時 ensureLido 會自動重新登入
+      // fetchBriefing 已自動重新登入並重試過一次，仍失敗
       if (!silent) {
-        showToast('⚠ LIDO 連線過期，已自動重試，請稍後再查詢一次');
+        showToast('⚠ LIDO 重新登入失敗，請稍後再查詢一次');
         _switchTab('home');
       }
     } else if (!silent) {

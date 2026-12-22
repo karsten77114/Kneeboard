@@ -1,12 +1,13 @@
 // Minimal dependency-free promise-based IndexedDB cache for offline persistence.
-// DB `kneeboard` v1 — object stores: `briefing` (key `${flightNumber}_${date}`),
-// `wx` (key ICAO). Every record wraps { data, savedAt }.
+// DB `kneeboard` v2 — object stores: `briefing` (key `${flightNumber}_${date}`),
+// `wx` (key ICAO), `elb` (key registration). Every record wraps { data, savedAt }.
 // All operations fail silently: if IndexedDB is unavailable the app runs normally.
 
 const DB_NAME  = 'kneeboard';
-const DB_VER   = 1;
+const DB_VER   = 2;
 const STORE_BRIEFING = 'briefing';
 const STORE_WX       = 'wx';
+const STORE_ELB      = 'elb';
 
 let _dbPromise = null;
 
@@ -23,8 +24,15 @@ function _openDB() {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_BRIEFING)) db.createObjectStore(STORE_BRIEFING);
         if (!db.objectStoreNames.contains(STORE_WX))       db.createObjectStore(STORE_WX);
+        if (!db.objectStoreNames.contains(STORE_ELB))      db.createObjectStore(STORE_ELB);
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        // 其他分頁要升級 DB 時讓路，避免對方卡在 blocked
+        req.result.onversionchange = () => { req.result.close(); _dbPromise = null; };
+        resolve(req.result);
+      };
+      // 舊分頁仍占用舊版 DB：放棄這次（下次再試），不要讓呼叫端永遠等待
+      req.onblocked = () => reject(new Error('idb_blocked'));
       req.onerror   = () => reject(req.error || new Error('idb_open_failed'));
     } catch (e) {
       reject(e);
@@ -71,5 +79,7 @@ export function putBriefing(key, data) { return _put(STORE_BRIEFING, key, data);
 export function getBriefing(key)       { return _get(STORE_BRIEFING, key); }
 export function putWx(icao, data)      { return _put(STORE_WX, icao, data); }
 export function getWx(icao)            { return _get(STORE_WX, icao); }
+export function putElb(reg, data)      { return _put(STORE_ELB, reg, data); }
+export function getElb(reg)            { return _get(STORE_ELB, reg); }
 
-export default { putBriefing, getBriefing, putWx, getWx };
+export default { putBriefing, getBriefing, putWx, getWx, putElb, getElb };

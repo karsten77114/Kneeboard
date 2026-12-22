@@ -1,4 +1,5 @@
 import store from '../store.js';
+import { elbWarningHtml, normalizeReg } from '../utils.js';
 import storage from '../services/storage.js';
 import { elbQuery, getMELFull, getNTCFull, getFlightDetails, calcExpireDays, preloadElbForFlight } from '../services/api.js';
 
@@ -12,23 +13,12 @@ export function unmount(container) {
 }
 
 function _render(container) {
-  const elbStatus = store.auth.elb.status;
-
-  if (elbStatus !== 'ok') {
-    container.innerHTML = `
-      <div class="view-content">
-        <div class="state-screen">
-          <div class="state-icon">🔌</div>
-          <div class="state-title">ELB 尚未登入</div>
-          <div class="state-sub">請在主畫面連線中心登入 ELB，即可查詢 MEL 暫緩故障與飛行記錄。</div>
-        </div>
-      </div>`;
-    return;
-  }
-
-  // Preserve user-typed reg across store re-renders
-  const savedInputVal = document.getElementById('elb-reg')?.value?.trim() || null;
+  // 登入由 preloadElbForFlight 自動處理；登入不了時仍要能看離線快取，所以這裡不擋
+  // Preserve user-typed reg across store re-renders（換航班時改用新機號）
   const storeReg = store.flight?.reg || store.briefing?.aircraft?.registration || store.briefing?.ofp?.reg || '';
+  const flightChanged = container._elbStoreReg !== storeReg;
+  container._elbStoreReg = storeReg;
+  const savedInputVal = flightChanged ? null : (document.getElementById('elb-reg')?.value?.trim() || null);
   const reg = savedInputVal || storeReg;
 
   container.innerHTML = `
@@ -65,6 +55,7 @@ function _render(container) {
             </div>
           </div>
 
+          <div id="elb-warnings"></div>
           <div class="section-title" style="margin-top:4px">MEL 暫緩故障</div>
           <div id="elb-mel-list">
             <div style="color:var(--text3);font-size:13px;padding:12px 0;text-align:center">載入中…</div>
@@ -93,38 +84,34 @@ function _render(container) {
 
   // If store already has data for this reg, render immediately
   const cached = store.elbData;
-  if (cached && cached.reg === _normalizeReg(reg)) {
+  // 使用者正在輸入機號時，畫面保留上一筆結果（結果卡有標示機號），不拿半截機號去查
+  if (cached && (savedInputVal || cached.reg === normalizeReg(reg))) {
     if (cached.loading) {
       _setLoading(true, `載入 ${cached.reg} 中…`);
     } else if (cached.error) {
       _showErr(`查詢失敗：${cached.error}`);
     } else {
-      _showResult(true);
-      document.getElementById('elb-ac-reg').textContent  = cached.reg;
-      document.getElementById('elb-ac-type').textContent = `${cached.fleetType || 'STARLUX'} · STARLUX`;
-      document.getElementById('elb-inflight').classList.toggle('hidden', !cached.inFlight);
-      _renderMEL(cached.mel || []);
-      _renderNTC(cached.ntc || []);
-      _renderFlights(cached.flights || []);
+      _renderData(cached);
     }
-  } else if (reg) {
-    _query(_normalizeReg(reg));
+  } else if (reg && !savedInputVal) {
+    // 延後到事件綁定完成後：查詢會同步 emit 並重繪，否則按鈕會重複綁定
+    queueMicrotask(() => _query(normalizeReg(reg)));
   }
 
   document.getElementById('btn-elb-query')?.addEventListener('click', () => {
-    const r = _normalizeReg(document.getElementById('elb-reg')?.value.trim().toUpperCase());
+    const r = normalizeReg(document.getElementById('elb-reg')?.value);
     if (r) _query(r);
   });
 
   document.getElementById('elb-reg')?.addEventListener('keydown', e => {
-    if (e.key === 'Enter') _query(_normalizeReg(e.target.value.trim().toUpperCase()));
+    if (e.key === 'Enter') _query(normalizeReg(e.target.value));
   });
 }
 
 // ── Query ──────────────────────────────────────────────────────────
 
 async function _query(reg) {
-  reg = _normalizeReg(reg);
+  reg = normalizeReg(reg);
   const regInput = document.getElementById('elb-reg');
   if (regInput) regInput.value = reg;
 
@@ -132,32 +119,36 @@ async function _query(reg) {
   _showResult(false);
   _showErr('');
 
-  try {
-    await preloadElbForFlight(reg);
-    const d = store.elbData;
-    if (!d || d.error) throw new Error(d?.error || '查詢失敗');
+  // 結果與錯誤都寫進 store.elbData，由 subscribe → _render 顯示
+  await preloadElbForFlight(reg);
+}
 
-    _setLoading(false);
-    _showResult(true);
-    document.getElementById('elb-ac-reg').textContent  = d.reg;
-    document.getElementById('elb-ac-type').textContent = `${d.fleetType || 'STARLUX'} · STARLUX`;
-    document.getElementById('elb-inflight').classList.toggle('hidden', !d.inFlight);
-    _renderMEL(d.mel || []);
-    _renderNTC(d.ntc || []);
-    _renderFlights(d.flights || []);
-  } catch (err) {
-    _setLoading(false);
-    _showResult(false);
-    _showErr(`查詢失敗：${err.message}`);
-  }
+function _renderData(d) {
+  _setLoading(false);
+  _showResult(true);
+  document.getElementById('elb-ac-reg').textContent  = d.reg;
+  document.getElementById('elb-ac-type').textContent = `${d.fleetType || 'STARLUX'} · STARLUX`;
+  // 飛行中是即時狀態，快取資料不顯示
+  document.getElementById('elb-inflight').classList.toggle('hidden', !d.inFlight || d._source === 'cache');
+  document.getElementById('elb-warnings').innerHTML = elbWarningHtml(d);
+  _renderMEL(d.mel || [], d.missingMel);
+  _renderNTC(d.ntc || [], d.missingNtc);
+  _renderFlights(d.flights || []);
 }
 
 // ── Render ─────────────────────────────────────────────────────────
 
-function _renderMEL(logs) {
+function _renderMEL(logs, missing = 0) {
   const el    = document.getElementById('elb-mel-list');
   const badge = document.getElementById('elb-mel-badge');
   if (!el) return;
+
+  if (!logs.length && missing) {
+    el.innerHTML = '<div style="color:#f59e0b;font-size:13px;padding:12px 0;text-align:center">⚠ 暫緩故障讀取失敗，請重新查詢</div>';
+    badge.style.cssText = 'background:rgba(245,158,11,.2);color:var(--accent)';
+    badge.textContent = '? MEL';
+    return;
+  }
 
   if (!logs.length) {
     el.innerHTML = '<div style="color:var(--green);font-size:13px;padding:12px 0;text-align:center">✓ 無暫緩故障</div>';
@@ -167,7 +158,7 @@ function _renderMEL(logs) {
   }
 
   badge.style.cssText = 'background:rgba(245,158,11,.2);color:var(--accent)';
-  badge.textContent = `${logs.length} MEL`;
+  badge.textContent = missing ? `${logs.length}+ MEL` : `${logs.length} MEL`;
 
   const sorted = [...logs].sort((a, b) => (a._expireDays ?? Infinity) - (b._expireDays ?? Infinity));
 
@@ -192,11 +183,11 @@ function _renderMEL(logs) {
   }).join('');
 }
 
-function _renderNTC(ntcs) {
+function _renderNTC(ntcs, missing = 0) {
   const el = document.getElementById('elb-ntc-list');
   if (!el) return;
   if (!ntcs.length) {
-    el.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:8px 0;text-align:center">無 Notices to Crew</div>';
+    el.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:8px 0;text-align:center">' + (missing ? '⚠ 讀取失敗，請重新查詢' : '無 Notices to Crew') + '</div>';
     return;
   }
   el.innerHTML = ntcs.map(n => {
@@ -284,10 +275,6 @@ function _showErr(msg) {
   if (!el) return;
   el.textContent = msg;
   el.classList.toggle('hidden', !msg);
-}
-
-function _normalizeReg(raw) {
-  return raw.replace(/^(B)([0-9]{5})$/, '$1-$2');
 }
 
 function _fmtDate(iso) {

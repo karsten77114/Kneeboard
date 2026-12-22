@@ -107,7 +107,8 @@ const store = {
     if (!snap || !snap.briefing || !snap.flight) return false;
     if (!snap.savedAt || (Date.now() - snap.savedAt) > SNAPSHOT_TTL) return false;
     this.flight = snap.flight;
-    this.briefing = snap.briefing;
+    // 還原的一定是舊資料：改標 cache，不可沿用當時的 live
+    this.briefing = { ...snap.briefing, _source: 'cache', _fetchedAt: snap.briefing._fetchedAt || snap.savedAt };
     this.wxData = snap.wxData || {};
     this.airportWeather = snap.airportWeather || {};
     // 清掉殘留的 loading 旗標，否則還原後天氣卡會卡在轉圈

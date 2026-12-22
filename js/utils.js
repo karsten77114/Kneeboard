@@ -1,7 +1,7 @@
 // Shared utility functions
 
 // 應用程式版本號（升版時同步更新 sw.js 的 CACHE）
-export const APP_VERSION = 'v77';
+export const APP_VERSION = 'v78';
 
 // IATA → ICAO mapping (covers Star Lux network + common alternates)
 const _IATA2ICAO = {
@@ -55,6 +55,83 @@ export function toIATA(code) {
 
 export function todayStr() {
   return new Date().toISOString().slice(0, 10); // UTC date
+}
+
+// 起飛地「當地」出發日 YYYY-MM-DD。航班的 date / std 是 UTC，登機門與亂流查詢要用當地日期。
+// 接受 store.flight（std / stdLocal）或 briefing（times.std / times.stdLocal）。
+export function localDepDate(f) {
+  const ds = String(f?.date || '').replace(/-/g, '');
+  if (!/^\d{8}$/.test(ds)) return '';
+  const mins = v => {
+    const m = String(v || '').match(/^(\d{2}):?(\d{2})/);
+    return m ? +m[1] * 60 + +m[2] : null;
+  };
+  const utc   = mins(f.std ?? f.times?.std);
+  const local = mins(f.stdLocal ?? f.times?.stdLocal);
+  let shift = 0;
+  if (utc !== null && local !== null) {
+    let offset = (local - utc + 1440) % 1440;   // 時區差（分）
+    if (offset >= 840) offset -= 1440;          // UTC+14 以上視為西半球（UTC-10 起）
+    shift = Math.floor((utc + offset) / 1440);  // -1 / 0 / +1 天
+  }
+  const d = new Date(Date.UTC(+ds.slice(0, 4), +ds.slice(4, 6) - 1, +ds.slice(6, 8) + shift));
+  return d.toISOString().slice(0, 10);
+}
+
+// 機號統一格式：B58201 → B-58201。store.elbData.reg 一律是這個格式，比對前要先轉換。
+export function normalizeReg(raw) {
+  return String(raw || '').trim().toUpperCase().replace(/^(B)(\d{5})$/, '$1-$2');
+}
+
+// 是否需要（重新）載入該機號的 ELB。render 觸發時 retryError 必須為 false：
+// 失敗也會 emit 重繪，若 render 又自動重查就成了無限迴圈。
+export function shouldLoadElb(elb, reg, retryError = false) {
+  if (!reg) return false;
+  if (!elb || elb.reg !== reg) return true;
+  return !!(retryError && elb.error && !elb.loading);
+}
+
+// METAR 觀測時間（ddHHMMZ）→ epoch ms；無法解析回 null。
+// METAR 不含年月，以「取得時間」推定，不可用現在時間，否則上個月同日的快取會被當成今天。
+export function metarObsTime(metar, fetchedAt) {
+  const now = fetchedAt || Date.now();
+  const m = String(metar || '').match(/\b(\d{2})(\d{2})(\d{2})Z\b/);
+  if (!m || +m[1] < 1 || +m[1] > 31 || +m[2] > 23 || +m[3] > 59) return null;
+  const n = new Date(now);
+  for (let back = 0; back < 3; back++) {
+    const d = new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() - back, +m[1], +m[2], +m[3]));
+    // 日期需存在於該月，且不可在未來（容許 1 小時時鐘誤差）
+    if (d.getUTCDate() === +m[1] && d.getTime() <= now + 3600000) return d.getTime();
+  }
+  return null;
+}
+
+// 分鐘數 → 「12m」「3h 5m」「1d 4h」
+export function ageLabel(mins) {
+  const m = Math.max(0, Math.floor(mins));
+  if (m < 60)   return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+
+// ELB 資料的可信度提醒：離線快取、讀取不完整。回傳純文字陣列（空 = 即時且完整）。
+export function elbWarnings(elb, now = Date.now()) {
+  if (!elb || elb.loading || elb.error) return [];
+  const out = [];
+  if (elb._source === 'cache' && elb._fetchedAt) {
+    const t = new Date(elb._fetchedAt).toISOString();
+    out.push(`離線快取 · ${t.slice(5, 10).replace('-', '/')} ${t.slice(11, 16)}Z 取得（${ageLabel((now - elb._fetchedAt) / 60000)} 前），請以 ELB 為準`);
+  }
+  if (elb.missingMel) out.push(`有 ${elb.missingMel} 項暫緩故障讀取失敗，清單不完整，請重新查詢`);
+  if (elb.missingNtc) out.push(`有 ${elb.missingNtc} 則 Notice to Crew 讀取失敗，請重新查詢`);
+  if ((elb.mel || []).some(m => m._incomplete)) out.push('部分故障的分類或到期日讀取失敗，請重新查詢');
+  return out;
+}
+
+export function elbWarningHtml(elb) {
+  return elbWarnings(elb).map(t =>
+    `<div class="elb-warn" style="font-size:12px;font-weight:700;color:#f59e0b;background:rgba(245,158,11,.12);border-radius:8px;padding:6px 10px;margin-bottom:8px">⚠ ${t}</div>`
+  ).join('');
 }
 
 export function fuelStr(kg) {

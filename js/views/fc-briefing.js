@@ -2,7 +2,7 @@
 import store from '../store.js';
 import storage from '../services/storage.js';
 import { preloadElbForFlight, preloadMetarForFlight, fetchGate, fetchAirportWeather } from '../services/api.js';
-import { fuelStr, weightPct, weightClass, weightColor, showToast, toICAO } from '../utils.js';
+import { fuelStr, weightPct, weightClass, weightColor, showToast, toICAO, localDepDate, metarObsTime, elbWarningHtml, normalizeReg, shouldLoadElb } from '../utils.js';
 import * as Gate from './fc-gate.js';
 
 // Gate Info is reached from a Briefing entry point (demoted from a top-level tab).
@@ -13,7 +13,7 @@ export function mount(container) {
   _render(container);
   container._unsub = store.subscribe(() => _render(container));
   // Trigger ELB load on mount — same as ELB tab, so MEL shows without needing to visit ELB first
-  _ensureElbLoaded();
+  _ensureElbLoaded(true);
   // Auto-fill gate from TDX if dep/dest is a TW airport
   _autoFillGate();
 }
@@ -23,20 +23,14 @@ export function unmount(container) {
   if (container._unsub) container._unsub();
 }
 
-function _normalizeReg(raw) {
-  if (!raw) return '';
-  return String(raw).replace(/^(B)([0-9]{5})$/, '$1-$2');
+function _briefingReg() {
+  const d = store.briefing;
+  return normalizeReg(d?.aircraft?.registration || d?.ofp?.reg || '');
 }
 
-function _ensureElbLoaded() {
-  const d   = store.briefing;
-  if (!d) return;
-  const reg = _normalizeReg(d.aircraft?.registration || d.ofp?.reg || '');
-  if (!reg) return;
-  const elb = store.elbData;
-  // Skip if already loaded (or loading) for this reg
-  if (elb && elb.reg === reg && (elb.loading || !elb.error)) return;
-  preloadElbForFlight(reg);
+function _ensureElbLoaded(retryError = false) {
+  const reg = _briefingReg();
+  if (shouldLoadElb(store.elbData, reg, retryError)) preloadElbForFlight(reg);
 }
 
 // ── Auto Gate Fill ───────────────────────────────────────────────
@@ -54,10 +48,8 @@ async function _autoFillGate() {
   _gateFillKey = fillKey;
 
   try {
-    // 將 YYYYMMDD 轉為 YYYY-MM-DD
-    const dateApi = d.date?.length >= 8
-      ? `${d.date.slice(0,4)}-${d.date.slice(4,6)}-${d.date.slice(6,8)}`
-      : '';
+    // 登機門以起飛地「當地」日期查詢（d.date 是 UTC）
+    const dateApi = localDepDate(d);
     const gateData = await fetchGate(fno, dateApi);
     if (gateData.error) return;
 
@@ -514,6 +506,13 @@ function _loadWeather(dep, dest) {
   });
 }
 
+// METAR 觀測超過 90 分鐘時回傳「HHMMZ」供標示；仍新鮮回空字串
+function _staleObs(icaoOrEntry) {
+  const c   = typeof icaoOrEntry === 'string' ? store.wxData[icaoOrEntry] : icaoOrEntry;
+  const obs = metarObsTime(c?.metar, c?.fetchedAt);
+  return obs && Date.now() - obs > 90 * 60000 ? new Date(obs).toISOString().slice(11, 16).replace(':', '') + 'Z' : '';
+}
+
 function _wxInlineHtml(c) {
   if (!c || c.loading) return '<div class="wx-spin-sm"></div>';
   if (c.error) return `<div style="color:var(--text3);font-size:10px">—</div>`;
@@ -541,7 +540,7 @@ function _wxInlineHtml(c) {
   const line1 = [wind, temp].filter(Boolean).map(_esc).join(' ');
   const line2 = cloud ? _esc(cloud) : '';
   const html  = line2 ? `${line1}<br>${line2}` : line1;
-  return `<div style="${mono};font-size:clamp(11px,1.8vw,14px);color:var(--text);line-height:1.5">${html}</div>`;
+  return `<div style="${mono};font-size:clamp(11px,1.8vw,14px);color:var(--text);line-height:1.5">${html}${_staleObs(c) ? `<br><span style="color:#f59e0b;font-size:10px">⚠ ${_staleObs(c)} 觀測</span>` : ''}</div>`;
 }
 
 // ── Weather text summary (for copy output) ───────────────────────
@@ -697,9 +696,10 @@ function _crewText(fltNo, dep, dest, t, cruiseFL, crew, block) {
               || _wxSummaryText(store.wxData[toICAO(dep)],  { noWind: true });
   const destWx = (_awxDest?.condition ? `${_awxDest.temp}°C  ${_awxDest.condition}` : null)
               || _wxSummaryText(store.wxData[toICAO(dest)], { noWind: true });
+  const obsNote = ap => { const z = _staleObs(toICAO(ap)); return z ? ` (obs ${z})` : ''; };
   const wxAirports = [
-    depWx  ? `${dep}  ${depWx}`  : null,
-    destWx ? `${dest}  ${destWx}` : null,
+    depWx  ? `${dep}  ${depWx}${obsNote(dep)}`  : null,
+    destWx ? `${dest}  ${destWx}${obsNote(dest)}` : null,
   ].filter(Boolean).join('\n');
 
   return [
@@ -762,7 +762,8 @@ function _bindCrew(crewKey, fltNo, dep, dest, t, cruiseFL, block) {
 
 function _elbStatusChip() {
   const elb = store.elbData;
-  if (!elb || elb.loading) return '';
+  // 飛機位置是即時狀態：快取、錯誤或別架飛機的資料都不顯示
+  if (!elb || elb.loading || elb.error || elb._source === 'cache' || elb.reg !== _briefingReg()) return '';
   if (elb.inFlight) {
     // Aircraft is currently airborne on a previous sector
     const prev = elb.flights?.[0];
@@ -795,14 +796,10 @@ function _renderMEL() {
   const body  = document.getElementById('mel-body');
   const badge = document.getElementById('mel-badge');
   if (!body) return;
-  const elb       = store.elbData;
-  const elbStatus = store.auth.elb.status;
+  const elb = store.elbData;
 
-  if (elbStatus !== 'ok') {
-    body.innerHTML = '<div style="color:var(--text3);font-size:13px">ELB 尚未連線，無法自動載入</div>';
-    return;
-  }
-  if (!elb) {
+  // 在 ELB 分頁查過別架飛機時，不可把它的 MEL 當成本航班的
+  if (!elb || elb.reg !== _briefingReg()) {
     body.innerHTML = '<div style="color:var(--text3);font-size:13px">等待 ELB 資料…</div>';
     return;
   }
@@ -820,7 +817,7 @@ function _renderMEL() {
     setTimeout(() => {
       document.getElementById('mel-retry')?.addEventListener('click', () => {
       const raw = store.briefing?.aircraft?.registration || store.briefing?.ofp?.reg;
-      if (raw) preloadElbForFlight(_normalizeReg(raw));
+      if (raw) preloadElbForFlight(normalizeReg(raw));
     });
     }, 0);
     return;
@@ -834,7 +831,10 @@ function _renderMEL() {
 
   if (badge) {
     badge.style.display = 'inline-block';
-    if (!melItems.length) {
+    if (elb.missingMel) {
+      badge.style.cssText = 'display:inline-block;font-size:12px;font-weight:700;padding:2px 10px;border-radius:12px;background:rgba(245,158,11,.2);color:var(--gold)';
+      badge.textContent = '⚠ 不完整';
+    } else if (!melItems.length) {
       badge.style.cssText = 'display:inline-block;font-size:12px;font-weight:700;padding:2px 10px;border-radius:12px;background:rgba(34,197,94,.2);color:var(--green)';
       badge.textContent = othItems.length ? `0 MEL · ${othItems.length} OTH` : '0 MEL';
     } else {
@@ -843,8 +843,9 @@ function _renderMEL() {
     }
   }
 
+  const warn = elbWarningHtml(elb);
   if (!logs.length) {
-    body.innerHTML = '<div style="color:var(--green);font-size:13px;padding:8px 0">✓ 無暫緩故障</div>';
+    body.innerHTML = warn + (elb.missingMel ? '' : '<div style="color:var(--green);font-size:13px;padding:8px 0">✓ 無暫緩故障</div>');
     return;
   }
 
@@ -893,7 +894,7 @@ function _renderMEL() {
     html += sortedOth.map(m => _melRow(m, 'OTH')).join('');
   }
 
-  body.innerHTML = html;
+  body.innerHTML = warn + html;
 }
 
 // ── ATC route ────────────────────────────────────────────────────

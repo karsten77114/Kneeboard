@@ -22,6 +22,7 @@ function load(fetchImpl) {
     localStorage: { getItem: () => null, setItem() {} },
     fetch: fetchImpl,
     console,
+    AbortSignal,
   };
   ctx.globalThis = ctx;
   vm.runInNewContext(SRC, ctx);

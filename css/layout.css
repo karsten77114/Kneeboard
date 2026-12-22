@@ -7,24 +7,16 @@
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   display: grid;
-  grid-template-columns: 80px 1fr auto;   /* 右欄改 auto 容納 ☀️ 鈕 + UTC */
+  grid-template-columns: 80px minmax(0, 1fr) auto;
   align-items: center;
   padding: 0 16px;
   z-index: 200;
 }
 
-/* Right cluster — ☀️ Sunlight 切換鈕 + UTC 時鐘 */
+/* Right cluster — UTC 時鐘 */
 .topbar-right {
   display: flex; align-items: center; justify-content: flex-end; gap: 4px;
 }
-.sunlight-toggle {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 44px; height: 44px; padding: 0;   /* 44px 觸控目標；視覺為 emoji 小圖示 */
-  background: transparent; border: none; cursor: pointer;
-  font-size: 17px; line-height: 1; flex-shrink: 0;
-  -webkit-tap-highlight-color: transparent;
-}
-.sunlight-toggle:active { opacity: 0.6; }
 
 /* 版本 / 更新入口：沿用 Logo 左欄，保留航班資訊寬度 */
 .version-btn {
@@ -47,7 +39,7 @@
   box-shadow: 0 0 10px rgba(196,154,60,0.30);
 }
 
-/* Centre column — flight info (two-row layout) */
+/* Centre column — flight info (three-row layout) */
 .topbar-flight {
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
@@ -69,7 +61,13 @@
 }
 .topbar-arrow { color: var(--text3); font-size: 12px; }
 
-/* Row 2: reg + times (secondary, smaller) */
+/* Row 2: 日期 + 表定起訖 Zulu 時間 */
+.topbar-sched {
+  display: flex; align-items: baseline; gap: 6px;
+  font-size: 13px; line-height: 1.25; white-space: nowrap;
+}
+
+/* Row 3: 資料時效 + 機號 (secondary, smaller) */
 .topbar-meta {
   display: flex; align-items: center; gap: 6px;
   font-size: 11px; color: var(--text2);
@@ -84,8 +82,9 @@
 }
 .topbar-times {
   font-family: 'JetBrains Mono', 'SF Mono', monospace;
-  color: var(--text2);
+  color: var(--text); font-weight: 700;
 }
+.topbar-times sup { font-size: 9px; line-height: 0; color: var(--gold); margin-left: 2px; }
 /* 資料時效 chip（C1）— 狀態指示，非操作 */
 .topbar-fresh {
   font-family: 'JetBrains Mono', 'SF Mono', monospace;
@@ -112,6 +111,13 @@
   font-size: 11px; font-weight: 600;
   color: var(--text3); letter-spacing: 0.7px;
   display: block; text-align: right;
+}
+
+/* 極窄螢幕：表定時間不可被裁切，縮小左右欄並省略日期（下方搜尋列已有） */
+@media (max-width: 359px) {
+  #topbar { grid-template-columns: 56px minmax(0, 1fr) auto; padding: 0 8px; column-gap: 6px; }
+  .topbar-sched .topbar-date { display: none; }
+  .topbar-utc { font-size: 12px; letter-spacing: 0; }
 }
 
 /* ── Search Bar ───────────────────────────────────────────────── */

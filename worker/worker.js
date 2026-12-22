@@ -1016,6 +1016,19 @@ function buildLegId(flightNum, dateStr, dep, dest) {
 
 // 取得飛行清單（用 /flightlist 端點 + flightNumber 搜尋 legId）
 // 回傳：{ legId, dep, dest } 或 null
+// session 過期必須回 401（前端會重新登入），不可偽裝成「查無班表」。
+class LidoError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+
+function assertLidoOk(resp) {
+  // 過期時 LIDO 可能回 401 / 403，或轉到 HTML 登入頁
+  if ([401, 403].includes(resp.status) || (resp.ok && (resp.headers.get('content-type') || '').includes('text/html'))) {
+    throw new LidoError('session_expired', 401);
+  }
+  if (!resp.ok) throw new LidoError(`LIDO 暫時無法使用（HTTP ${resp.status}），請稍後再試`, 502);
+}
+
 async function fetchFlightList(flightNum, dateStr, session) {
   // YYYYMMDD → YYYY-MM-DD
   const datePart = `${dateStr.slice(0,4)}-${dateStr.slice(4,6)}-${dateStr.slice(6,8)}`;
@@ -1025,7 +1038,7 @@ async function fetchFlightList(flightNum, dateStr, session) {
 
   const headers = buildLidoHeaders(session, 'GetFlightList');
   const resp = await fetch(url, { headers });
-  if (!resp.ok) return null;
+  assertLidoOk(resp);
 
   const data = await resp.json();
   // 回傳值是陣列（或類陣列物件）
@@ -1052,10 +1065,8 @@ async function fetchFlightList(flightNum, dateStr, session) {
 // 取得 Briefing 資料
 async function fetchBriefingData(legId, headers) {
   const resp = await fetch(`${LIDO_API_BASE}/${legId}/briefing`, { headers });
-  if (!resp.ok) {
-    const errText = await resp.text();
-    throw new Error(`Briefing fetch failed: ${resp.status} - ${errText.substring(0, 200)}`);
-  }
+  if (resp.status === 404) throw new LidoError('查無此航班的簡報，可能尚未發布', 404);
+  assertLidoOk(resp);
   return resp.json();
 }
 
@@ -3624,6 +3635,7 @@ async function handleRequest(request, env) {
 
   } catch (err) {
     if (url.pathname.startsWith('/auth/') && err.status === 503) return Response.json({ error: '登入失敗，請確認帳號設定或稍後再試' }, { status: 503, headers });
+    if (err instanceof LidoError) return Response.json({ error: err.message }, { status: err.status, headers });
     console.error('Worker error:', err);
     const errMsg = String((err && err.message) || err || 'Unknown error');
     return new Response(JSON.stringify({ ok: false, error: errMsg, message: `❌ 伺服器錯誤：${errMsg}` }), {

@@ -3,6 +3,7 @@
 // 全球機場：AeroDataBox via RapidAPI
 import { fetchGate } from '../services/api.js';
 import store from '../store.js';
+import { localDepDate } from '../utils.js';
 
 // 台灣時間今天 YYYY-MM-DD
 function _twToday(offset = 0) {
@@ -13,6 +14,11 @@ function _twToday(offset = 0) {
 export function mount(container) {
   const f          = store.flight;
   const defaultFno = f?.flightNumber || '';
+  // 可選日期：昨天 / 今天 / 明天；已載入航班的起飛日（當地）不在其中時另加一鈕
+  const dates   = [-1, 0, 1].map((o, i) => ({ label: ['昨天','今天','明天'][i], date: _twToday(o) }));
+  const fltDate = f ? localDepDate(f) : '';
+  if (fltDate && !dates.some(d => d.date === fltDate)) dates.push({ label: '航班日', date: fltDate });
+  const selected = fltDate || _twToday(0);
 
   container.innerHTML = `
     <div class="view-content" style="max-width:640px;margin:0 auto;padding:12px 16px">
@@ -42,19 +48,19 @@ export function mount(container) {
         <!-- Row 2: Date selector (起飛日) -->
         <div style="display:flex;gap:6px;align-items:center">
           <span style="color:var(--text3);font-size:11px;white-space:nowrap">起飛日</span>
-          ${['昨天','今天','明天'].map((label, i) => `
-            <button class="gate-date-btn" data-offset="${i - 1}"
+          ${dates.map(({ label, date }) => `
+            <button class="gate-date-btn" data-date="${date}" data-label="${label}"
               style="flex:1;height:44px;border-radius:8px;border:1px solid var(--border);
-                     background:${i === 1 ? 'var(--accent)' : 'var(--card)'};
-                     color:${i === 1 ? '#000' : 'var(--text2)'};
+                     background:${date === selected ? 'var(--accent)' : 'var(--card)'};
+                     color:${date === selected ? '#000' : 'var(--text2)'};
                      font-size:12px;font-weight:600;cursor:pointer">
               ${label}
-              <div style="font-size:9px;opacity:.7;font-family:var(--font-mono)">${_twToday(i - 1).slice(5)}</div>
+              <div style="font-size:9px;opacity:.7;font-family:var(--font-mono)">${date.slice(5)}</div>
             </button>`).join('')}
           <span id="gate-date-display"
             style="font-family:var(--font-mono);font-size:11px;color:var(--text3);
                    white-space:nowrap;min-width:60px;text-align:right">
-            ${_twToday(0)}
+            ${selected}
           </span>
         </div>
 
@@ -67,19 +73,19 @@ export function mount(container) {
       <div id="gate-result"></div>
     </div>`;
 
-  container._dateOffset = 0;
+  container._gateDate = selected;
 
   // Date buttons
   container.querySelectorAll('.gate-date-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      const offset = parseInt(btn.dataset.offset);
-      container._dateOffset = offset;
+      const date = btn.dataset.date;
+      container._gateDate = date;
       container.querySelectorAll('.gate-date-btn').forEach(b => {
-        const active = parseInt(b.dataset.offset) === offset;
+        const active = b.dataset.date === date;
         b.style.background = active ? 'var(--accent)' : 'var(--card)';
         b.style.color       = active ? '#000'          : 'var(--text2)';
       });
-      document.getElementById('gate-date-display').textContent = _twToday(offset);
+      document.getElementById('gate-date-display').textContent = date;
     });
   });
 
@@ -105,9 +111,8 @@ async function _search(container) {
   const fno = fnoEl.value.trim().toUpperCase();
   if (!fno) return;
 
-  const offset    = container._dateOffset ?? 0;
-  const dateStr   = _twToday(offset);
-  const dateLabel = ['昨天','今天','明天'][offset + 1];
+  const dateStr   = container._gateDate || _twToday(0);
+  const dateLabel = container.querySelector(`.gate-date-btn[data-date="${dateStr}"]`)?.dataset.label || '';
 
   result.innerHTML = `
     <div style="text-align:center;padding:40px 0;color:var(--text3);font-size:13px">

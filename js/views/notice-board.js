@@ -71,7 +71,7 @@ async function _fetch() {
   try {
     let res;
     try {
-      res = await fetch(`${WORKER_BASE}/api/notices`);
+      res = await fetch(`${WORKER_BASE}/api/notices`, { signal: AbortSignal.timeout(20000) });
     } catch {
       fail('網路連線失敗，無法載入公告');
     }

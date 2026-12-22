@@ -1,6 +1,6 @@
 import store from '../store.js';
 import storage from '../services/storage.js';
-import { ensureLido, elbLogin, verifySessions } from '../services/api.js';
+import { elbLogin, restoreSessions } from '../services/api.js';
 import { showToast, toICAO, formatDateDisplay } from '../utils.js';
 import { mountNoticeBoard } from './notice-board.js';
 import * as Roster from './roster.js';  // getCurrentPairing / estimateLegArrivalUTC
@@ -206,18 +206,8 @@ function _initAuth() {
   document.getElementById('btn-lido-retry').onclick = () => _autoConnect('lido');
   document.getElementById('btn-elb-retry').onclick  = () => _autoConnect('elb');
 
-  // 啟動時從 localStorage 還原 token 到 store
-  const lidoToken = storage.getLidoToken();
-  if (lidoToken) {
-    store.setAuth('lido', { token: lidoToken, status: 'ok' });
-  }
-  const elbToken = storage.getELBToken();
-  if (elbToken) {
-    store.setAuth('elb', { token: elbToken, status: 'ok' });
-  }
-
-  // 背景驗證 / 自動登入
-  verifySessions();
+  // 從 localStorage 還原 token，並在背景驗證 / 自動登入
+  restoreSessions();
 }
 
 async function _autoConnect(system) {

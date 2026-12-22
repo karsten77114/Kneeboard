@@ -1,8 +1,8 @@
 // Flight Crew > Weather
 import store from '../store.js';
 import storage from '../services/storage.js';
-import { fetchAtis, fetchMetar, preloadMetarForFlight } from '../services/api.js';
-import { showToast, toICAO, toIATA } from '../utils.js';
+import { fetchAtis, preloadMetarForFlight, requestJson } from '../services/api.js';
+import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel } from '../utils.js';
 
 const WORKER = 'https://jx-briefing.karsten77114.workers.dev';
 
@@ -229,12 +229,13 @@ function _applyStyles() {
 
 export function mount(container) {
   _wxView = 'dashboard';   // always (re)enter Weather on the dashboard
+  // 上次失敗的亂流查詢在重新進入時再試一次
+  for (const k in _turbliSummary) if (_turbliSummary[k].error) delete _turbliSummary[k];
   _applyStyles();
   _render(container);
   container._unsub = store.subscribe(() => _render(container));
-  // Trigger pre-fetch for any airport not yet in wxData
-  const missing = _airports().filter(({ icao }) => !store.wxData[icao]).map(a => a.icao);
-  if (missing.length) preloadMetarForFlight(missing).catch(() => {});
+  // 補抓缺少的，並更新超過 10 分鐘的（preload 內部會跳過仍新鮮的）
+  preloadMetarForFlight(_airports().map(a => a.icao)).catch(() => {});
 }
 
 export function unmount(container) {
@@ -308,6 +309,11 @@ function _renderPanel(panel, id) {
 // ── Turbli risk summary (reuses /turbli data flow; own light cache) ─
 const _turbliSummary = {};   // key → { loading, done, hasData, warning, error }
 
+// 亂流預報要用航班的起飛日（當地），不是今天
+function _turbliDate() {
+  return localDepDate(store.flight || store.briefing) || new Date().toISOString().slice(0, 10);
+}
+
 function _riskWarnColor(w) {
   return /smooth|light/i.test(w)  ? 'var(--green)'
        : /moderate/i.test(w)      ? 'var(--amber)'
@@ -327,8 +333,8 @@ function _renderRiskSummary(container) {
   if (!dep || !dest) { el.innerHTML = ''; return; }
 
   const fltNo = (b.flightNumber || f.flightNumber || '').replace(/^JX/i, '');
-  const date  = new Date().toISOString().slice(0, 10);
-  const key   = `${dep}-${dest}-${date}`;
+  const date  = _turbliDate();
+  const key   = `${fltNo}-${dep}-${dest}-${date}`;
   const c     = _turbliSummary[key];
 
   let inner;
@@ -338,6 +344,8 @@ function _renderRiskSummary(container) {
     inner = `<span class="wx-risk-dot" style="background:${_riskWarnColor(c.warning)}"></span>${c.warning.replace(/[<>&]/g, '')}`;
   } else if (c.hasData) {
     inner = `<span class="wx-risk-dot" style="background:var(--green)"></span>沿航路無顯著亂流 · 點擊查看剖面`;
+  } else if (c.error) {
+    inner = `<span class="wx-risk-dot" style="background:var(--text3)"></span>無法取得亂流預報（不代表無亂流）· 點擊查看`;
   } else {
     inner = `此航班暫無亂流資料 · 點擊查看`;
   }
@@ -357,12 +365,19 @@ function _renderRiskSummary(container) {
   if (!c) _loadTurbliSummary(container, key, dep, dest, fltNo, date);
 }
 
+// 查無此航班（404）回空資料；來源拒絕、斷線等一律丟錯，不可當成「沒有亂流」
+async function _fetchTurbli(dep, dest, date, fltNo) {
+  const { data: d } = await requestJson(`${WORKER}/turbli?dep=${dep}&dest=${dest}&date=${date}&flight=${fltNo || ''}`);
+  if (!d) throw new Error('回應格式異常');
+  if (!d.ok && d.status !== 404) throw new Error(d.status ? `turbli 拒絕連線（HTTP ${d.status}）` : 'turbli 無法連線');
+  return d.ok ? d : {};
+}
+
 async function _loadTurbliSummary(container, key, dep, dest, fltNo, date) {
   _turbliSummary[key] = { loading: true };
   try {
-    const r = await fetch(`${WORKER}/turbli?dep=${dep}&dest=${dest}&date=${date}&flight=${fltNo || ''}`);
-    const d = await r.json();
-    const hasData = !!(d.ok && d.line && d.line.length);
+    const d = await _fetchTurbli(dep, dest, date, fltNo);
+    const hasData = !!d.line?.length;
     _turbliSummary[key] = { loading: false, done: true, hasData, warning: hasData ? (d.warning || '') : null };
   } catch {
     _turbliSummary[key] = { loading: false, done: true, hasData: false, warning: null, error: true };
@@ -380,7 +395,7 @@ function _awCard(icao, role) {
   const cat = c?.metar ? _flightCat(c.metar) : 'UNKN';
   const cls = _catClass(cat);
 
-  if (!c || c.loading) {
+  if (!c || (c.loading && !c.metar && !c.taf)) {
     return `
       <div class="aw-card aw-unkn" style="margin-bottom:10px">
         <div class="aw-stripe"></div>
@@ -412,7 +427,14 @@ function _awCard(icao, role) {
       </div>`;
   }
 
-  const ageMin = c.fetchedAt ? Math.round((Date.now() - c.fetchedAt) / 60000) : null;
+  // 時效以 METAR 觀測時間為準，不是抓取時間
+  const obs    = metarObsTime(c.metar, c.fetchedAt);
+  const obsMin = obs ? Math.max(0, Math.floor((Date.now() - obs) / 60000)) : null;
+  const stale  = obsMin !== null && obsMin > 90;
+  const times  = [
+    obs ? `<span${stale ? ' style="color:#f59e0b;font-weight:700"' : ''}>${stale ? '⚠ ' : ''}觀測 ${new Date(obs).toISOString().slice(11, 16)}Z · ${ageLabel(obsMin)} 前</span>` : '',
+    c._source === 'cache' && c.fetchedAt ? `<span style="color:#f59e0b">離線資料 · ${ageLabel((Date.now() - c.fetchedAt) / 60000)} 前取得</span>` : '',
+  ].filter(Boolean).join(' ');
   const tafFormatted = c.taf ? _formatTAF(c.taf) : null;
 
   return `
@@ -425,7 +447,7 @@ function _awCard(icao, role) {
           <span class="aw-fc-badge">${cat}</span>
           <button class="aw-refr" id="refr-${icao}">↻</button>
         </div>
-        ${ageMin !== null ? `<div class="aw-times"><span>${ageMin} min ago</span></div>` : ''}
+        ${times ? `<div class="aw-times" style="display:flex;gap:10px;flex-wrap:wrap">${times}</div>` : ''}
         <div class="aw-sec">METAR</div>
         <div class="aw-raw">${_colorizeWX(_stripWxType(c.metar) || '—')}</div>
         ${tafFormatted ? `<div class="aw-sec">TAF</div><div class="aw-raw aw-taf">${_colorizeWX(_stripWxType(tafFormatted))}</div>` : ''}
@@ -513,8 +535,8 @@ function _renderMetar(panel) {
   // Bind refresh on current card
   if (_metarActiveIcao) {
     panel.querySelector(`#refr-${_metarActiveIcao}`)?.addEventListener('click', () => {
-      store.setWxData(_metarActiveIcao, null);
-      preloadMetarForFlight([_metarActiveIcao]).catch(() => {});
+      showToast(`更新 ${_metarActiveIcao}…`);
+      preloadMetarForFlight([_metarActiveIcao], { force: true }).catch(() => {});
     });
   }
 
@@ -754,7 +776,7 @@ function _renderChart(panel) {
   const date = m ? m[4] + (monthMap[m[3].toLowerCase()] || '00') + m[2].padStart(2,'0') : (b.date || '');
 
   // Fetch chart list
-  fetch(`${WORKER}/charts?sessionToken=${encodeURIComponent(token)}&flight=${flight}&date=${date}&legId=${encodeURIComponent(b.legId)}`)
+  fetch(`${WORKER}/charts?sessionToken=${encodeURIComponent(token)}&flight=${flight}&date=${date}&legId=${encodeURIComponent(b.legId)}`, { signal: AbortSignal.timeout(30000) })
     .then(async r => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       _chartsData  = await r.json();
@@ -831,7 +853,7 @@ function _renderChartImage(panel, token, groupIdx, subIdx) {
     </div>`;
 
   const src = `${WORKER}/chart?sessionToken=${encodeURIComponent(token)}&legId=${encodeURIComponent(_chartsData.legId)}&cat=${encodeURIComponent(file.cat)}&fileId=${encodeURIComponent(file.fileId)}`;
-  fetch(src)
+  fetch(src, { signal: AbortSignal.timeout(45000) })
     .then(async r => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const ct   = r.headers.get('content-type') || '';
@@ -868,7 +890,7 @@ const CWA_GIS_URL   = 'https://app.cwa.gov.tw/web/obsmap/typhoon.html';
 
 // Fetch JMA list.json and return {near:{now,ft24,ft48}, asia:{...}}
 async function _fetchJmaList() {
-  const r = await fetch(JMA_LIST_URL);
+  const r = await fetch(JMA_LIST_URL, { signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`list.json HTTP ${r.status}`);
   return r.json();
 }
@@ -1123,7 +1145,7 @@ async function _renderTurbli(panel) {
   const depIata  = toIATA(depRaw)  || depRaw;
   const destIata = toIATA(destRaw) || destRaw;
   const fltNo   = (b?.flightNumber || f?.flightNumber || '').replace(/^JX/i, '');
-  const date    = new Date().toISOString().slice(0, 10);
+  const date    = _turbliDate();
   const extUrl  = depIata && destIata ? _buildTurbliUrl(depIata, destIata, fltNo, date) : 'https://turbli.com';
 
   if (!depIata || !destIata) {
@@ -1148,9 +1170,8 @@ async function _renderTurbli(panel) {
 
   const body = panel.querySelector('#turbli-body');
   try {
-    const r = await fetch(`${WORKER}/turbli?dep=${depIata}&dest=${destIata}&date=${date}&flight=${fltNo || ''}`);
-    const d = await r.json();
-    if (!d.ok || !d.line || !d.line.length) {
+    const d = await _fetchTurbli(depIata, destIata, date, fltNo);
+    if (!d.line?.length) {
       body.innerHTML = `
         <div class="state-screen" style="min-height:25vh">
           <div class="state-icon">🌀</div>
