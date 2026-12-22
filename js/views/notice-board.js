@@ -6,18 +6,18 @@ import { WORKER as WORKER_BASE, workerFetch } from '../services/access.js';
 
 // 來源（第一排 chip）
 const SOURCE_META = {
-  fleet_notice: { label: '📋 FN',    color: '#60a5fa' },
-  message:      { label: '💬 訊息',  color: '#a78bfa' },
-  email:        { label: '📧 Email', color: '#34d399' },
+  fleet_notice: { label: 'FN',    color: '#60a5fa' },
+  message:      { label: '訊息',  color: '#a78bfa' },
+  email:        { label: 'Email', color: '#34d399' },
 };
 
 // 內容標籤（第二排 chip）
 const TAG_META = {
-  ops:           { label: '✈️ Ops',   color: '#22d3ee' },
-  safety:        { label: '🔴 Safety',color: '#ff4757' },
-  manual_update: { label: '📖 手冊',  color: '#c49a3c' },
-  admin:         { label: '📌 行政',  color: '#a78bfa' },
-  app_notice:    { label: '📱 App',   color: '#34d399' },
+  ops:           { label: 'Ops',   color: '#22d3ee' },
+  safety:        { label: 'Safety',color: '#ff4757' },
+  manual_update: { label: '手冊',  color: '#c49a3c' },
+  admin:         { label: '行政',  color: '#a78bfa' },
+  app_notice:    { label: 'App',   color: '#34d399' },
 };
 
 const AIRCRAFT_COLOR = {
@@ -163,7 +163,7 @@ function _noticeHtml(n) {
         ? `<ul class="nb-bullets">${n.summary.map(s => `<li>${s}</li>`).join('')}</ul>`
         : ''}
       ${n.action_required
-        ? `<div class="nb-action">⚡ 需要動作：${n.action_required}</div>`
+        ? `<div class="nb-action">需要動作：${n.action_required}</div>`
         : ''}
     </div>` : '';
 
@@ -244,7 +244,7 @@ export function mountNoticeBoard(container) {
   container.innerHTML = `
     <div class="nb-wrap">
       <div class="nb-header">
-        <span class="section-title" style="margin-bottom:0">📢 公告欄</span>
+        <span class="section-title" style="margin-bottom:0">公告欄</span>
         <span id="nb-badge" class="nb-badge" style="display:none"></span>
         <button class="btn btn-ghost btn-sm" id="nb-read-all-btn" title="全部已讀">全讀</button>
         <button class="btn btn-ghost btn-sm" id="nb-refresh-btn" title="重新整理">↺</button>
@@ -306,7 +306,7 @@ function _applyStyles() {
       min-width: 20px; height: 20px; padding: 0 5px;
       border-radius: 10px;
       background: #ff4757; color: #fff;
-      font-size: 11px; font-weight: 700;
+      font-size: 12px; font-weight: 700;
     }
     #nb-refresh-btn { margin-left: auto; font-size: 16px; }
 
@@ -316,8 +316,8 @@ function _applyStyles() {
       background: var(--card, #1e2a3a);
       border: 1px solid var(--border, #1e3050);
       color: var(--text, #e2e8f0);
-      border-radius: 8px; padding: 8px 12px;
-      font-size: 13px;
+      border-radius: 8px; padding: 8px 12px; min-height: 44px;
+      font-size: 14px;
     }
     .nb-search-input:focus { outline: none; border-color: var(--accent, #c49a3c); }
 
@@ -333,7 +333,7 @@ function _applyStyles() {
       flex-shrink: 0;
       background: var(--surface, #0f1824); color: var(--text2, #94a3b8);
       border: 1px solid var(--border, #1e3050);
-      border-radius: 20px; padding: 4px 11px;
+      border-radius: 22px; padding: 4px 14px; min-height: 44px;
       font-size: 12px; cursor: pointer; white-space: nowrap;
       transition: background 0.15s, color 0.15s;
     }
@@ -341,7 +341,7 @@ function _applyStyles() {
       background: rgba(196,154,60,0.15); color: #c49a3c;
       border-color: rgba(196,154,60,0.4);
     }
-    .nb-tag-btn { font-size: 11px; padding: 3px 10px; }
+    .nb-tag-btn { padding: 4px 12px; }
 
     /* Notice items */
     .nb-list {
@@ -379,20 +379,20 @@ function _applyStyles() {
       flex-wrap: wrap; margin-bottom: 5px;
     }
     .nb-src-badge, .nb-tag-badge {
-      font-size: 11px; font-weight: 700; padding: 2px 7px;
+      font-size: 12px; font-weight: 700; padding: 2px 7px;
       border-radius: 5px; border: 1px solid; white-space: nowrap;
     }
     .nb-new-dot {
-      font-size: 10px; font-weight: 800; color: #ff4757;
+      font-size: 11px; font-weight: 800; color: #ff4757;
       background: rgba(255,71,87,0.12); border-radius: 4px;
       padding: 1px 5px;
     }
     .nb-date {
       font-family: 'JetBrains Mono', 'SF Mono', monospace;
-      font-size: 11px; color: var(--text2, #94a3b8);
+      font-size: 12px; color: var(--text2, #94a3b8);
     }
     .nb-source {
-      font-size: 11px; font-weight: 600;
+      font-size: 12px; font-weight: 600;
       color: var(--accent, #c49a3c);
       background: rgba(196,154,60,0.1);
       border-radius: 4px; padding: 1px 6px;
@@ -401,7 +401,7 @@ function _applyStyles() {
     }
     .nb-ac-wrap { display: flex; gap: 4px; margin-left: auto; }
     .nb-ac {
-      font-size: 10px; font-weight: 700; padding: 1px 5px;
+      font-size: 11px; font-weight: 700; padding: 1px 5px;
       border-radius: 4px;
     }
     .nb-ac-a321 { background: rgba(196,154,60,0.15); color: #c49a3c; }
@@ -417,7 +417,7 @@ function _applyStyles() {
       color: var(--text, #e2e8f0); line-height: 1.4;
     }
     .nb-chevron {
-      font-size: 10px; color: var(--text2, #94a3b8);
+      font-size: 11px; color: var(--text2, #94a3b8);
       flex-shrink: 0;
     }
 

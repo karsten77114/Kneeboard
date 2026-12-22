@@ -5,18 +5,22 @@ import { fetchAtis, preloadMetarForFlight, requestJson } from '../services/api.j
 import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel } from '../utils.js';
 
 import { WORKER, workerFetch } from '../services/access.js';
+import { decodeMetar, metarCat, watchItems, visText, windText, ceilText } from '../taf.js';
+import { flightTimes } from '../notam-time.js';
+import { tafLineHtml, bindTafLine, flightWindow } from './taf-line.js';
+import { icon } from '../icons.js';
 
 // ── Navigation model ─────────────────────────────────────────────
 // Weather = vertical dashboard (default). Tap a tool card to open its full
 // subpage (existing renderers, reused verbatim); a back bar returns to the
 // dashboard. _wxView: 'dashboard' | subpage id.
 const _WX_TOOLS = [
-  { id: 'atis',   icon: '📻', label: 'D-ATIS' },
-  { id: 'chart',  icon: '🗺', label: 'OFP Charts' },
-  { id: 'wni',    icon: '🌐', label: 'WNI' },
-  { id: 'sigwx',  icon: '🌏', label: 'SIGWX / TC' },
-  { id: 'turbli', icon: '🌀', label: 'Turbli' },
-  { id: 'cold',   icon: '❄️', label: 'Cold Temp' },
+  { id: 'atis',   icon: 'radio', label: 'D-ATIS' },
+  { id: 'chart',  icon: 'map', label: 'OFP Charts' },
+  { id: 'wni',    icon: 'globe', label: 'WNI' },
+  { id: 'sigwx',  icon: 'storm', label: 'SIGWX / TC' },
+  { id: 'turbli', icon: 'wind', label: 'Turbli' },
+  { id: 'cold',   icon: 'thermo', label: 'Cold Temp' },
 ];
 const _SUBPAGE_TITLES = {
   atis: 'D-ATIS', chart: 'OFP Charts', wni: 'WNI',
@@ -112,28 +116,7 @@ function _stripWxType(raw) {
   if (!raw) return raw;
   return raw.replace(/^(METAR|SPECI|TAF(?:\s+AMD)?)\s+/, '');
 }
-function _getCeiling(raw) {
-  let ceil = 99999;
-  const re = /(BKN|OVC|VV)(\d{3})/g; let m;
-  while ((m = re.exec(raw)) !== null) { const ft = parseInt(m[2]) * 100; if (ft < ceil) ceil = ft; }
-  return ceil;
-}
-function _flightCat(metar) {
-  const raw = typeof metar === 'string' ? metar : '';
-  if (!raw) return 'UNKN';
-  if (/\bCAVOK\b/.test(raw) || /\b(NSC|NCD|SKC|CLR)\b/.test(raw)) return 'VFR';
-  let visSM = 99;
-  const m4 = raw.match(/(?:^|\s)(\d{4})(?:\s|$)/);
-  if (m4) visSM = parseInt(m4[1]) / 1852;
-  const mixedSm = raw.match(/\b(\d+)\s+(\d+)\/(\d+)SM\b/);
-  if (mixedSm) visSM = parseInt(mixedSm[1]) + parseInt(mixedSm[2]) / parseInt(mixedSm[3]);
-  else { const sm = raw.match(/\bM?(\d+)(?:\/(\d+))?SM\b/); if (sm) visSM = sm[2] ? parseInt(sm[1]) / parseInt(sm[2]) : parseInt(sm[1]); }
-  const ceil = _getCeiling(raw);
-  if (ceil < 500  || visSM < 1) return 'LIFR';
-  if (ceil < 1000 || visSM < 3) return 'IFR';
-  if (ceil < 3000 || visSM < 5) return 'MVFR';
-  return 'VFR';
-}
+const _flightCat = metarCat;
 function _catClass(cat) {
   const map = { VFR:'aw-vfr', MVFR:'aw-mvfr', IFR:'aw-ifr', LIFR:'aw-lifr' };
   return map[cat] || 'aw-unkn';
@@ -158,17 +141,17 @@ function _applyStyles() {
     .aw-unkn .aw-stripe { background:var(--border); }
     .aw-header { display:flex; align-items:center; gap:8px; padding:10px 12px 6px; flex-wrap:wrap; }
     .aw-icao   { font-size:17px; font-weight:800; font-family:'SF Mono',ui-monospace,monospace; letter-spacing:.5px; }
-    .aw-role   { font-size:10px; font-weight:700; letter-spacing:.6px; padding:2px 6px; border-radius:4px; background:rgba(255,255,255,.08); color:var(--text2); }
-    .aw-fc-badge { font-size:11px; font-weight:700; letter-spacing:.5px; padding:2px 7px; border-radius:4px; margin-left:auto; }
+    .aw-role   { font-size:11px; font-weight:700; letter-spacing:.6px; padding:2px 6px; border-radius:4px; background:rgba(255,255,255,.08); color:var(--text2); }
+    .aw-fc-badge { font-size:12px; font-weight:700; letter-spacing:.5px; padding:2px 7px; border-radius:4px; margin-left:auto; }
     .aw-vfr  .aw-fc-badge { background:rgba(74,222,128,.18); color:#4ade80; }
     .aw-mvfr .aw-fc-badge { background:rgba(96,165,250,.18); color:#60a5fa; }
     .aw-ifr  .aw-fc-badge { background:rgba(248,113,113,.18); color:#f87171; }
     .aw-lifr .aw-fc-badge { background:rgba(232,121,249,.18); color:#e879f9; }
     .aw-unkn .aw-fc-badge { background:rgba(255,255,255,.08); color:var(--text3); }
-    .aw-times { padding:0 12px 8px; font-size:11px; color:var(--text3); font-family:'SF Mono',ui-monospace,monospace; }
-    .aw-sec   { padding:4px 12px 2px; font-size:10px; color:var(--text3); letter-spacing:.5px; text-transform:uppercase; border-top:1px solid var(--border); }
+    .aw-times { padding:0 12px 8px; font-size:12px; color:var(--text3); font-family:'SF Mono',ui-monospace,monospace; }
+    .aw-sec   { padding:4px 12px 2px; font-size:11px; color:var(--text3); letter-spacing:.5px; text-transform:uppercase; border-top:1px solid var(--border); }
     .aw-raw   { padding:6px 12px 10px; font-family:'SF Mono',ui-monospace,monospace; font-size:12px; line-height:1.6; color:var(--text); white-space:pre-wrap; word-break:break-word; }
-    .aw-taf   { font-size:11px; color:var(--text2); }
+    .aw-taf   { font-size:12px; color:var(--text2); }
     .aw-refr  { margin-left:auto; background:none; border:1px solid var(--border); color:var(--text2); border-radius:6px; padding:2px 8px; font-size:12px; cursor:pointer;
                 min-width:44px; min-height:44px; display:inline-flex; align-items:center; justify-content:center; }
     .aw-loading-dot { display:inline-block; width:10px; height:10px; border:2px solid var(--border); border-top-color:var(--text3); border-radius:50%; animation:spin .8s linear infinite; }
@@ -182,16 +165,16 @@ function _applyStyles() {
     .nato-red { color:#f87171; font-weight:600; }
 
     /* ── OFP Chart tab ── */
-    .chart-group-btn { flex-shrink:0; font-size:11px; font-weight:600; letter-spacing:.3px;
+    .chart-group-btn { flex-shrink:0; font-size:12px; font-weight:600; letter-spacing:.3px;
                        padding:5px 12px; border-radius:20px; background:var(--surface);
                        border:1px solid var(--border); color:var(--text2); cursor:pointer; }
     .chart-group-btn.active { background:var(--accent); border-color:var(--accent); color:#fff; }
-    .chart-sub-btn  { flex-shrink:0; font-size:11px; font-weight:600; padding:4px 10px; border-radius:16px;
+    .chart-sub-btn  { flex-shrink:0; font-size:12px; font-weight:600; padding:4px 10px; border-radius:16px;
                       background:rgba(255,255,255,.06); border:1px solid var(--border); color:var(--text2); cursor:pointer; }
     .chart-sub-btn.active { background:rgba(99,102,241,.2); border-color:var(--accent); color:var(--accent); }
 
     /* ── Weather vertical dashboard ── */
-    .wx-dash-label { font-size:11px; font-weight:700; letter-spacing:.6px; text-transform:uppercase;
+    .wx-dash-label { font-size:12px; font-weight:700; letter-spacing:.6px; text-transform:uppercase;
                      color:var(--text3); margin:16px 2px 8px; }
     #wx-dashboard > .wx-dash-label:first-child { margin-top:4px; }
 
@@ -202,7 +185,7 @@ function _applyStyles() {
     .wx-risk-card:active { opacity:.75; }
     .wx-risk-icon { font-size:22px; flex-shrink:0; }
     .wx-risk-body { flex:1; min-width:0; }
-    .wx-risk-title { font-size:11px; font-weight:700; letter-spacing:.4px; color:var(--text3);
+    .wx-risk-title { font-size:12px; font-weight:700; letter-spacing:.4px; color:var(--text3);
                      text-transform:uppercase; margin-bottom:3px; }
     .wx-risk-text { font-size:13px; color:var(--text2); line-height:1.4; word-break:break-word;
                     display:flex; align-items:center; gap:6px; }
@@ -264,7 +247,7 @@ function _renderDashboard(container) {
       <div class="wx-tools-grid">
         ${_WX_TOOLS.map(t => `
           <button class="wx-tool-card" data-tool="${t.id}">
-            <span class="wx-tool-icon">${t.icon}</span>
+            <span class="wx-tool-icon">${icon(t.icon, 22)}</span>
             <span class="wx-tool-label">${t.label}</span>
           </button>`).join('')}
       </div>
@@ -353,7 +336,7 @@ function _renderRiskSummary(container) {
   el.innerHTML = `
     <div class="wx-dash-label">風險摘要</div>
     <button class="wx-risk-card">
-      <span class="wx-risk-icon">🌀</span>
+      <span class="wx-risk-icon">${icon('wind', 24)}</span>
       <div class="wx-risk-body">
         <div class="wx-risk-title">亂流風險 · ${dep} → ${dest}</div>
         <div class="wx-risk-text">${inner}</div>
@@ -436,6 +419,13 @@ function _awCard(icao, role) {
     c._source === 'cache' && c.fetchedAt ? `<span style="color:#f59e0b">離線資料 · ${ageLabel((Date.now() - c.fetchedAt) / 60000)} 前取得</span>` : '',
   ].filter(Boolean).join(' ');
   const tafFormatted = c.taf ? _formatTAF(c.taf) : null;
+  const d = store.briefing;
+  const win = d ? flightWindow(role, flightTimes(d.date, d.times?.std, d.times?.sta)) : null;
+  const m = c.metar ? decodeMetar(c.metar) : null, warn = m ? watchItems(m) : [];
+  const cell = (label, val) => `<div><small>${label}</small><b>${val}</b></div>`;
+  const cells = m ? `<div class="aw-cells">${cell('風', windText(m.wind))}${cell('雲幕', ceilText(m))}${cell('能見度', visText(m.vis))}${cell('溫度／露點', m.temp == null ? '—' : `${m.temp}／${m.dew ?? '—'}`)}${cell('QNH', m.qnh || '—')}</div>
+    ${warn.length ? `<div class="aw-warn">注意：${warn.map(_escHtml).join('・')}</div>` : ''}` : '';
+  const line = c.taf ? tafLineHtml(icao, c.taf, c.fetchedAt, win) : '';
 
   return `
     <div class="aw-card ${cls}" style="margin-bottom:10px">
@@ -448,12 +438,15 @@ function _awCard(icao, role) {
           <button class="aw-refr" id="refr-${icao}">↻</button>
         </div>
         ${times ? `<div class="aw-times" style="display:flex;gap:10px;flex-wrap:wrap">${times}</div>` : ''}
+        ${cells}
         <div class="aw-sec">METAR</div>
         <div class="aw-raw">${_colorizeWX(_stripWxType(c.metar) || '—')}</div>
-        ${tafFormatted ? `<div class="aw-sec">TAF</div><div class="aw-raw aw-taf">${_colorizeWX(_stripWxType(tafFormatted))}</div>` : ''}
+        ${tafFormatted ? `<div class="aw-sec">TAF</div>${line}<div class="aw-raw aw-taf">${_colorizeWX(_stripWxType(tafFormatted))}</div>` : ''}
       </div>
     </div>`;
 }
+
+const _escHtml = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 // colour hex for flight cat sub-tabs
 const _catColor  = { VFR:'#4ade80', MVFR:'#60a5fa', IFR:'#f87171', LIFR:'#e879f9', UNKN:'' };
@@ -491,12 +484,12 @@ function _renderMetar(panel) {
                    border-top:3px solid ${rbg};
                    background:${isActive ? `rgba(${_catRgb(cat)},0.12)` : 'var(--surface)'};
                    cursor:pointer;transition:all .15s;min-width:64px">
-            <span style="font-size:9px;font-weight:800;letter-spacing:.7px;
+            <span style="font-size:11px;font-weight:800;letter-spacing:.7px;
                          background:${rbg};color:${rtx};
                          padding:1px 6px;border-radius:3px;line-height:1.6">${role}</span>
             <span style="font-size:13px;font-weight:800;font-family:'JetBrains Mono','SF Mono',monospace;
                          color:${isActive ? col : 'var(--text)'}">${icao}</span>
-            <span style="font-size:9px;font-weight:700;letter-spacing:.4px;
+            <span style="font-size:11px;font-weight:700;letter-spacing:.4px;
                          color:${col || 'var(--text3)'}">● ${cat}</span>
           </button>`;
       }).join('')}
@@ -504,9 +497,9 @@ function _renderMetar(panel) {
       <!-- Inline search — aligned to the end of the tab row -->
       <div style="display:flex;gap:6px;align-items:center;padding:4px 0;margin-left:auto;flex-shrink:0">
         <input class="input input-upper" id="metar-icao"
-               placeholder="ICAO / IATA" style="width:110px;height:36px;font-size:13px">
+               placeholder="ICAO / IATA" style="width:104px;height:44px;font-size:13px">
         <button class="btn btn-ghost btn-sm" id="btn-metar-go"
-                style="height:36px;white-space:nowrap">查詢</button>
+                style="height:44px;white-space:nowrap">查詢</button>
       </div>
     </div>
 
@@ -514,7 +507,7 @@ function _renderMetar(panel) {
     <div id="metar-card-wrap">
       ${_metarActiveIcao ? _awCard(_metarActiveIcao, activeRole) : `
         <div class="state-screen" style="min-height:20vh">
-          <div class="state-icon">🌤</div>
+          <div class="state-icon">${icon('cloud', 44)}</div>
           <div class="state-sub">查詢航班後自動帶入起、訖、備降機場</div>
         </div>`}
     </div>`;
@@ -531,6 +524,9 @@ function _renderMetar(panel) {
   apts.forEach(({ icao }) => {
     if (!store.wxData[icao]) preloadMetarForFlight([icao]).catch(() => {});
   });
+
+  const wx = store.wxData[_metarActiveIcao];
+  if (wx?.taf) bindTafLine(panel, wx.taf, wx.fetchedAt);
 
   // Bind refresh on current card
   if (_metarActiveIcao) {
@@ -613,7 +609,7 @@ function _updateAtisResult(panel, icao) {
     res.innerHTML = `
       <div class="card">
         <div style="color:var(--text3);font-size:13px">${icao} 目前無 D-ATIS 資料<br>
-          <span style="font-size:11px">請使用 ACARS 或無線電確認</span>
+          <span style="font-size:12px">請使用 ACARS 或無線電確認</span>
         </div>
       </div>`;
     return;
@@ -622,9 +618,9 @@ function _updateAtisResult(panel, icao) {
   const timeStr = c.fetchedAt ? new Date(c.fetchedAt).toISOString().slice(11,16) + 'Z' : '';
   const iconFor = t => {
     const tl = t.toLowerCase();
-    if (tl.includes('arr')) return '🛬';
-    if (tl.includes('dep')) return '🛫';
-    return '📻';
+    if (tl.includes('arr')) return icon('land', 16);
+    if (tl.includes('dep')) return icon('plane', 16);
+    return icon('radio', 16);
   };
 
   const ageMin = c.fetchedAt ? Math.round((Date.now() - c.fetchedAt) / 60000) : null;
@@ -632,11 +628,11 @@ function _updateAtisResult(panel, icao) {
     <div class="card" style="margin-bottom:10px">
       <div class="card-title" style="display:flex;align-items:center;gap:6px">
         <span>${iconFor(s.title)} ${s.title}</span>
-        <span style="font-size:10px;color:var(--text3);font-weight:400;margin-left:auto">${timeStr}</span>
+        <span style="font-size:11px;color:var(--text3);font-weight:400;margin-left:auto">${timeStr}</span>
       </div>
       <div class="route-box" style="color:var(--text);font-size:12px;line-height:1.8;white-space:pre-wrap">${s.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>
     </div>`).join('') +
-    `<div style="color:var(--text3);font-size:11px;margin-top:4px;text-align:right">
+    `<div style="color:var(--text3);font-size:12px;margin-top:4px;text-align:right">
       ${ageMin !== null ? ageMin + ' 分鐘前更新' : ''}
     </div>`;
 }
@@ -652,7 +648,7 @@ function _renderAtis(panel) {
           <button class="btn btn-ghost btn-sm atis-quick"
                   data-icao="${icao}"
                   style="${_atisShown === icao ? 'border-color:#c49a3c;color:#c49a3c' : ''}">
-            ${icao} <span style="font-size:10px;opacity:0.7">${role}</span>
+            ${icao} <span style="font-size:11px;opacity:0.7">${role}</span>
           </button>
         `).join('')}
       </div>
@@ -712,7 +708,7 @@ function _renderChart(panel) {
   if (!b?.legId) {
     panel.innerHTML = `
       <div class="state-screen" style="min-height:30vh">
-        <div class="state-icon">🗺</div>
+        <div class="state-icon">${icon('map', 44)}</div>
         <div class="state-title">尚未載入 OFP</div>
         <div class="state-sub">請先在主畫面查詢航班以載入圖表。</div>
       </div>`;
@@ -723,7 +719,7 @@ function _renderChart(panel) {
   if (!token) {
     panel.innerHTML = `
       <div class="state-screen" style="min-height:30vh">
-        <div class="state-icon">🔐</div>
+        <div class="state-icon">${icon('alert', 44)}</div>
         <div class="state-title">LIDO 未連線</div>
         <div class="state-sub">請等待首頁自動連線後再試，或點「重新連線」。</div>
       </div>`;
@@ -732,8 +728,8 @@ function _renderChart(panel) {
 
   // Build infobar
   const infoHtml = `
-    <div style="font-size:11px;color:var(--text2);padding:0 0 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-      <span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.1);color:var(--text2)">OFP</span>
+    <div style="font-size:12px;color:var(--text2);padding:0 0 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <span style="font-size:11px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.1);color:var(--text2)">OFP</span>
       <strong>${b.flightNumber || ''}</strong>
       ${toICAO(b.dep) || ''}→${toICAO(b.dest) || ''}
       <span style="color:var(--text3)">${b.date || ''}</span>
@@ -906,7 +902,7 @@ function _jmaImgWrap(id, label) {
     <div id="${id}-wrap" style="border-radius:8px;overflow:hidden;background:#0a0f18;margin-top:8px;min-height:80px;display:flex;align-items:center;justify-content:center">
       <div class="spinner" style="width:24px;height:24px"></div>
     </div>
-    <div style="font-size:11px;color:var(--text3);margin-top:4px">${label}</div>`;
+    <div style="font-size:12px;color:var(--text3);margin-top:4px">${label}</div>`;
 }
 
 function _setJmaImg(panel, wrapId, url, altText) {
@@ -954,7 +950,7 @@ function _sigwxTabBar() {
 function _timeToggleBar(cls, activeKey) {
   return ['now', 'ft24', 'ft48'].map(k => `
     <button class="btn btn-ghost btn-sm ${cls}" data-key="${k}"
-      style="font-size:11px;padding:2px 7px;${k === activeKey ? 'border-color:#c49a3c;color:#c49a3c;' : ''}">
+      style="font-size:12px;padding:2px 7px;${k === activeKey ? 'border-color:#c49a3c;color:#c49a3c;' : ''}">
       ${k === 'now' ? 'Current' : k === 'ft24' ? '+24h' : '+48h'}
     </button>`).join('');
 }
@@ -1004,7 +1000,7 @@ function _renderSigwx(panel) {
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             ${_timeToggleBar('jma-asia-btn', _jmaActiveAsia)}
             <a href="${JMA_MAP_URL}" target="_blank" rel="noopener"
-               class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 7px">JMA ↗</a>
+               class="btn btn-ghost btn-sm" style="font-size:12px;padding:2px 7px">JMA ↗</a>
           </div>
         </div>
         ${_jmaImgWrap('jma-asia', '日本氣象廳 · 每 6 小時更新 · 點擊放大')}
@@ -1019,7 +1015,7 @@ function _renderSigwx(panel) {
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             ${_timeToggleBar('jma-near-btn', _jmaActiveNear)}
             <a href="${JMA_MAP_URL}" target="_blank" rel="noopener"
-               class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 7px">JMA ↗</a>
+               class="btn btn-ghost btn-sm" style="font-size:12px;padding:2px 7px">JMA ↗</a>
           </div>
         </div>
         ${_jmaImgWrap('jma-near', '日本近海分析圖 · 點擊放大')}
@@ -1033,9 +1029,9 @@ function _renderSigwx(panel) {
           <span style="font-size:13px;font-weight:700;color:var(--text)">颱風路徑圖 CWA</span>
           <div style="display:flex;gap:5px">
             <a href="${CWA_GIS_URL}" target="_blank" rel="noopener"
-               class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 7px">GIS ↗</a>
+               class="btn btn-ghost btn-sm" style="font-size:12px;padding:2px 7px">GIS ↗</a>
             <a href="${CWA_TYPHOON}" target="_blank" rel="noopener"
-               class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 7px">CWA ↗</a>
+               class="btn btn-ghost btn-sm" style="font-size:12px;padding:2px 7px">CWA ↗</a>
           </div>
         </div>
         <div style="background:#0a0f18">
@@ -1053,7 +1049,7 @@ function _renderSigwx(panel) {
             </div>
           </div>
         </div>
-        <div style="padding:5px 14px 8px;font-size:11px;color:var(--text3)">中央氣象署 CWA 即時資料（與航班日期無關）· 顯示最新颱風；颱風結束後 CWA 仍會保留最後一次路徑直到新颱風生成</div>
+        <div style="padding:5px 14px 8px;font-size:12px;color:var(--text3)">中央氣象署 CWA 即時資料（與航班日期無關）· 顯示最新颱風；颱風結束後 CWA 仍會保留最後一次路徑直到新颱風生成</div>
       </div>
     </div>`;
 
@@ -1159,12 +1155,12 @@ async function _renderTurbli(panel) {
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px 10px">
         <div>
           <div style="font-size:16px;font-weight:800;color:var(--gold);font-family:'JetBrains Mono',monospace">${depIata} → ${destIata}</div>
-          <div style="font-size:11px;color:var(--text3)">亂流預測 · ECMWF · turbli.com${fltNo ? ` · JX-${fltNo}` : ''}</div>
+          <div style="font-size:12px;color:var(--text3)">亂流預測 · ECMWF · turbli.com${fltNo ? ` · JX-${fltNo}` : ''}</div>
         </div>
-        <a href="${extUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" style="font-size:11px;padding:3px 9px">turbli ↗</a>
+        <a href="${extUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" style="font-size:12px;padding:3px 9px">turbli ↗</a>
       </div>
       <div id="turbli-body" style="padding:0 8px 10px">
-        <div class="state-screen" style="min-height:30vh"><div class="state-icon">🌀</div><div class="state-title">載入亂流資料…</div></div>
+        <div class="state-screen" style="min-height:30vh"><div class="state-icon">${icon('wind', 44)}</div><div class="state-title">載入亂流資料…</div></div>
       </div>
     </div>`;
 
@@ -1174,7 +1170,7 @@ async function _renderTurbli(panel) {
     if (!d.line?.length) {
       body.innerHTML = `
         <div class="state-screen" style="min-height:25vh">
-          <div class="state-icon">🌀</div>
+          <div class="state-icon">${icon('wind', 44)}</div>
           <div class="state-title">此航班暫無亂流資料</div>
           <div class="state-sub">turbli 僅提供未來約 72 小時內的航班預報</div>
           <a href="${extUrl}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="margin-top:12px">在 turbli 查看 ↗</a>
@@ -1182,11 +1178,11 @@ async function _renderTurbli(panel) {
       return;
     }
     body.innerHTML = _turbliChartSvg(d) + `
-      <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--text3);padding:8px 10px 2px">
+      <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text3);padding:8px 10px 2px">
         <span><span style="display:inline-block;width:14px;height:2px;background:#2c3e6b;vertical-align:middle;margin-right:4px"></span>沿預期航路亂流</span>
         <span><span style="display:inline-block;width:12px;height:8px;background:rgba(150,160,180,0.4);vertical-align:middle;margin-right:4px"></span>±2000ft / ±40nm 偏航範圍</span>
       </div>
-      <div style="font-size:10.5px;color:var(--text3);line-height:1.5;padding:2px 10px 8px">
+      <div style="font-size:11px;color:var(--text3);line-height:1.5;padding:2px 10px 8px">
         縱軸為亂流強度 EDR（&lt;20 輕度、20–40 中度、&gt;40 中–強）；橫軸為起飛後經過的飛行時數。
         預報沿「相同航線與機型最近一班」的航跡計算，來源 ECMWF · turbli.com。
       </div>`;
@@ -1425,12 +1421,12 @@ function _renderCold(panel) {
           <div class="form-label">FPA / Glide Path (°)</div>
           <div style="display:flex;background:var(--surface);border-radius:8px;padding:2px;gap:1px;margin-bottom:8px">
             <button class="cold-fpamode-btn" data-fpamode="direct"
-              style="flex:1;padding:4px 6px;border:none;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;
+              style="flex:1;padding:4px 6px;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;
                      transition:all .2s;background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.1)">
               Direct FPA
             </button>
             <button class="cold-fpamode-btn" data-fpamode="fafdist"
-              style="flex:1;padding:4px 6px;border:none;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;
+              style="flex:1;padding:4px 6px;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;
                      transition:all .2s;background:transparent;color:var(--text3);box-shadow:none">
               FAF + Dist
             </button>
@@ -1446,11 +1442,11 @@ function _renderCold(panel) {
           <div id="cold-fpa-fafdist-wrap" style="display:none">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
               <div>
-                <div style="font-size:10px;color:var(--text3);margin-bottom:2px">FAF (ft MSL)</div>
+                <div style="font-size:11px;color:var(--text3);margin-bottom:2px">FAF (ft MSL)</div>
                 <input class="input" id="cold-faf-vda" type="number" placeholder="3000" style="width:100%;font-size:13px">
               </div>
               <div>
-                <div style="font-size:10px;color:var(--text3);margin-bottom:2px">Dist to THR (NM)</div>
+                <div style="font-size:11px;color:var(--text3);margin-bottom:2px">Dist to THR (NM)</div>
                 <input class="input" id="cold-dist-vda" type="number" step="0.1" placeholder="5.0" style="width:100%;font-size:13px">
               </div>
             </div>
@@ -1468,13 +1464,13 @@ function _renderCold(panel) {
         <table style="width:100%;border-collapse:collapse;min-width:360px">
           <thead>
             <tr style="background:var(--surface)">
-              <th style="padding:8px 12px;text-align:left;font-size:11px;font-weight:700;color:var(--text3);
+              <th style="padding:8px 12px;text-align:left;font-size:12px;font-weight:700;color:var(--text3);
                          border-bottom:1px solid var(--border);white-space:nowrap">FIX</th>
-              <th style="padding:8px 12px;text-align:left;font-size:11px;font-weight:700;color:var(--text3);
+              <th style="padding:8px 12px;text-align:left;font-size:12px;font-weight:700;color:var(--text3);
                          border-bottom:1px solid var(--border);white-space:nowrap">ALTITUDE (FT)</th>
-              <th style="padding:8px 14px;text-align:center;font-size:11px;font-weight:700;color:#60a5fa;
+              <th style="padding:8px 14px;text-align:center;font-size:12px;font-weight:700;color:#60a5fa;
                          border-bottom:1px solid var(--border);white-space:nowrap;min-width:100px">CORRECTION</th>
-              <th style="padding:8px 12px;text-align:right;font-size:11px;font-weight:700;color:var(--text3);
+              <th style="padding:8px 12px;text-align:right;font-size:12px;font-weight:700;color:var(--text3);
                          border-bottom:1px solid var(--border);white-space:nowrap;min-width:110px">CORRECTED (FT)</th>
             </tr>
           </thead>
@@ -1492,7 +1488,7 @@ function _renderCold(panel) {
     <!-- Reference tables (collapsible) -->
     <details style="margin-top:12px">
       <summary style="cursor:pointer;font-size:12px;color:var(--text3);padding:4px 0;user-select:none">
-        📋 ICAO Doc 8168 Reference Table
+        ICAO Doc 8168 Reference Table
       </summary>
       <div class="card" style="padding:0;overflow:hidden;margin-top:8px">
         <div style="padding:8px 14px 6px;font-size:12px;font-weight:700;color:var(--text)">
@@ -1504,12 +1500,12 @@ function _renderCold(panel) {
 
     <details id="cold-vda-ref-detail" style="margin-top:8px">
       <summary style="cursor:pointer;font-size:12px;color:var(--text3);padding:4px 0;user-select:none">
-        📋 FAF AGL / Dist to THR → VDA 對應表格
+        FAF AGL / Dist to THR → VDA 對應表格
       </summary>
       <div class="card" style="padding:0;overflow:hidden;margin-top:8px">
         <div style="padding:8px 14px 6px;font-size:12px;font-weight:700;color:var(--text)">
           VDA 對應表格
-          <span style="font-size:10px;font-weight:400;color:var(--text3);margin-left:6px">FAF AGL (ft) × Dist to THR (NM) → 名義進場角 (°) · TCH=50ft</span>
+          <span style="font-size:11px;font-weight:400;color:var(--text3);margin-left:6px">FAF AGL (ft) × Dist to THR (NM) → 名義進場角 (°) · TCH=50ft</span>
         </div>
         <div id="cold-vda-wrap">${_vdaTable()}</div>
       </div>
@@ -1613,14 +1609,14 @@ function _refreshColdRows(panel) {
             ? `<input type="text" class="input cold-fix-name" value="${savedName}" placeholder="Name"
                       style="width:76px;font-size:13px;font-weight:700;padding:4px 6px">`
             : `<div style="font-size:13px;font-weight:700;color:var(--text)">${row.name}</div>`}
-          ${reqHtml ? `<div style="font-size:10px;font-weight:600;line-height:1.3;margin-top:2px;color:${reqColor}">${reqHtml}</div>` : ''}
+          ${reqHtml ? `<div style="font-size:11px;font-weight:600;line-height:1.3;margin-top:2px;color:${reqColor}">${reqHtml}</div>` : ''}
         </td>
         <td style="padding:10px 12px;vertical-align:middle">
           <div style="display:flex;align-items:center;gap:4px">
             <input type="number" class="input cold-alt-input" value="${savedAlt}"
                    placeholder="Value" data-rowid="${row.id}" data-safeid="${safeId}"
                    style="width:96px;font-size:13px">
-            <span style="font-size:11px;color:var(--text3)">ft</span>
+            <span style="font-size:12px;color:var(--text3)">ft</span>
           </div>
         </td>
         <td style="padding:10px 14px;vertical-align:middle;text-align:center">
@@ -1790,14 +1786,14 @@ function _coldTable(activeCells = new Map()) {
         <thead>
           <tr style="background:var(--surface)">
             <th style="padding:5px 8px;text-align:left;border-bottom:1px solid var(--border);
-                       font-size:10px;color:var(--text3);white-space:nowrap;font-weight:600">
+                       font-size:11px;color:var(--text3);white-space:nowrap;font-weight:600">
               HAA (ft) ↓ / OAT (°C) →
             </th>
             ${_COLD_OAT.map((c, ci) => {
               const cs = colStyles.get(ci);
               return `
               <th style="padding:5px 4px;border-bottom:1px solid var(--border);
-                         font-weight:700;font-size:11px;
+                         font-weight:700;font-size:12px;
                          color:${cs ? cs.border : c < 0 ? 'var(--text2)' : 'var(--text3)'};
                          ${cs ? `background:${cs.bg};` : ''}">
                 ${c}°
@@ -1834,7 +1830,7 @@ function _coldTable(activeCells = new Map()) {
         </tbody>
       </table>
     </div>
-    <div style="padding:4px 10px 8px;font-size:10px;color:var(--text3)">
+    <div style="padding:4px 10px 8px;font-size:11px;color:var(--text3)">
       資料來源：ICAO Doc 8168 PANS-OPS · 僅供參考，以官方 Jeppesen 表格為準
     </div>`;
 }
@@ -1860,17 +1856,17 @@ function _fpaTable(hlFPA = null, hlOAT = null) {
 
   return `
     <div style="overflow-x:auto">
-      <table style="width:100%;border-collapse:collapse;font-size:11px;text-align:center">
+      <table style="width:100%;border-collapse:collapse;font-size:12px;text-align:center">
         <thead>
           <tr style="background:var(--surface)">
             <th style="padding:5px 8px;text-align:left;border-bottom:1px solid var(--border);
-                       font-size:10px;color:var(--text3);white-space:nowrap;font-weight:600">
+                       font-size:11px;color:var(--text3);white-space:nowrap;font-weight:600">
               FPA↓ / OAT→
             </th>
             ${_FPA_OAT.map((oat, ci) => {
               const hl = ci === hlCol;
               return `<th style="padding:5px 4px;border-bottom:1px solid var(--border);
-                                 font-weight:700;font-size:11px;
+                                 font-weight:700;font-size:12px;
                                  color:${hl ? '#a78bfa' : 'var(--text2)'};
                                  ${hl ? 'background:rgba(167,139,250,0.15);' : ''}">
                 ${oat}°
@@ -1909,7 +1905,7 @@ function _fpaTable(hlFPA = null, hlOAT = null) {
         </tbody>
       </table>
     </div>
-    <div style="padding:4px 10px 8px;font-size:10px;color:var(--text3)">
+    <div style="padding:4px 10px 8px;font-size:11px;color:var(--text3)">
       corrected = atan(tan(FPA) × ISA_K / OAT_K) · 紫色 = 當前選取值 · 僅供參考
     </div>`;
 }
@@ -1935,18 +1931,18 @@ function _vdaTable(hlFAF_AGL = null, hlDist = null) {
 
   return `
     <div style="overflow-x:auto">
-      <table style="width:max-content;border-collapse:collapse;font-size:11px;text-align:center">
+      <table style="width:max-content;border-collapse:collapse;font-size:12px;text-align:center">
         <thead>
           <tr style="background:var(--surface)">
             <th style="padding:5px 8px;text-align:center;border-bottom:1px solid var(--border);
-                       border-right:1px solid var(--border);font-size:10px;color:var(--text3);
+                       border-right:1px solid var(--border);font-size:11px;color:var(--text3);
                        font-weight:600;white-space:nowrap;min-width:54px">
               FAF<br>Height<br>(AGL)
             </th>
             ${_VDA_DIST.map((d, ci) => {
               const hl = ci === hlCol;
               return `<th style="padding:4px 2px;border-bottom:1px solid var(--border);
-                                 font-weight:700;font-size:10px;min-width:26px;
+                                 font-weight:700;font-size:11px;min-width:26px;
                                  color:${hl ? '#a78bfa' : 'var(--text2)'};
                                  ${hl ? 'background:rgba(167,139,250,0.15);' : ''}">
                 ${d.toFixed(1)}
@@ -1961,7 +1957,7 @@ function _vdaTable(hlFAF_AGL = null, hlDist = null) {
             <tr style="${ri % 2 !== 0 ? 'background:var(--surface)' : ''}">
               <td style="padding:3px 8px;text-align:center;font-weight:700;
                          color:${rowHl ? '#a78bfa' : '#c49a3c'};
-                         font-family:'JetBrains Mono','SF Mono',monospace;font-size:11px;
+                         font-family:'JetBrains Mono','SF Mono',monospace;font-size:12px;
                          border-right:1px solid var(--border);
                          ${rowHl ? 'background:rgba(167,139,250,0.08);' : ''}">
                 ${agl.toLocaleString()}
@@ -1971,7 +1967,7 @@ function _vdaTable(hlFAF_AGL = null, hlDist = null) {
                 const show = vda >= 2.45 && vda < 3.85;
                 const isHl = ri === hlRow && ci === hlCol;
                 return `<td style="padding:3px 2px;
-                                   font-family:'JetBrains Mono','SF Mono',monospace;font-size:11px;
+                                   font-family:'JetBrains Mono','SF Mono',monospace;font-size:12px;
                                    font-weight:${isHl ? '700' : '400'};
                                    color:${isHl ? '#a78bfa' : 'var(--text2)'};
                                    background:${isHl && show ? 'rgba(167,139,250,0.35)' : 'transparent'};
@@ -1985,7 +1981,7 @@ function _vdaTable(hlFAF_AGL = null, hlDist = null) {
         </tbody>
       </table>
     </div>
-    <div style="padding:4px 10px 8px;font-size:10px;color:var(--text3)">
+    <div style="padding:4px 10px 8px;font-size:11px;color:var(--text3)">
       DISTANCE FAF TO RUNWAY THRESHOLD (NM) · VDA = atan((FAF AGL − 50ft) ÷ (Dist × 6076ft)) · TCH=50ft · 僅顯示 2.5°–3.8° · 紫色 = 選取值（名義角，不含低溫修正）
     </div>`;
 }
@@ -2013,7 +2009,7 @@ function _updateFPACorr(panel) {
   if (resEl) resEl.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;
                 padding:5px 10px;background:var(--surface);border-radius:6px">
-      <span style="font-size:11px;color:#a78bfa;font-weight:700;min-width:72px">FPA corrected</span>
+      <span style="font-size:12px;color:#a78bfa;font-weight:700;min-width:72px">FPA corrected</span>
       <span style="font-family:'JetBrains Mono','SF Mono',monospace;font-size:13px;color:var(--text2)">
         ${fpa.toFixed(1)}° →
       </span>

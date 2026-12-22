@@ -153,3 +153,11 @@ test('短標籤：整套 ILS、多跑道清單、CAT 降級不可縮錯', () => 
   assert.deepEqual(tags('ILS CAT II AND III APCH RWY 26L NOT AUTH'), ['CAT II/III 26L']);
   assert.deepEqual(tags('ILS RWY 18 CAT 3 VE CAT 2 OPERATIONS NOT AVBL'), ['CAT II/III 18']);
 });
+
+test('VOR／NDB 進場程序停用不是導航台停用（JX102 VECC 1G1498/26）', () => {
+  const text = 'REFER AIP INDIA PAGE AD 2 VECC 2-207 DATED 06 AUG 2026. VOR RWY 19R (CAT A/B/C) PROC TEMPORARILY WITHDRAWN DUE DISPLACED THRESHOLD RWY 19R.';
+  for (const t of [text, 'VOR/DME RWY 05 SUSPENDED', 'VOR Z RWY 23L NOT AVBL', 'NDB RWY 14 WITHDRAWN', 'VOR-A IAP SUSPENDED', 'VOR/DME APPROACH PROCEDURES RWY 36 SUSPENDED']) assert.equal(classify(t), 'approach', t);
+  for (const t of ["DVOR/DME 'TPE' 113.7MHZ U/S", 'VOR/DME (YME) OUT OF SERVICE', 'NDB CE U/S DUE MAINT', 'UNSERVICEABILITY AND ALTERNATE PROC OF NKE/NANKI VORDME.', 'VOR TPE U/S. EXPECT RNP APCH']) assert.equal(classify(t), 'navaid', t);
+  const ap = { role: 'enr', runway: [], taxiway: [], approach: [{ text, valid: null, sched: '' }] };
+  assert.deepEqual(quickTags(ap).approach.tags.map(t => t.label), ['VOR 19R']);
+});

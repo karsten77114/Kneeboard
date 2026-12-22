@@ -6,17 +6,18 @@ import * as PA         from './views/pa.js';
 import * as Tools      from './views/tools.js';
 import * as Settings   from './views/settings.js';
 import { fetchBriefing, getCachedBriefing, ensureLido, restoreSessions, preloadMetarForFlight, preloadElbForFlight } from './services/api.js';
-import { showToast, todayStr, toICAO, ageLabel, APP_VERSION } from './utils.js';
+import { showToast, todayStr, toICAO, ageLabel, APP_VERSION, nightMode, setNightMode } from './utils.js';
+import { icon } from './icons.js';
 import storage from './services/storage.js';
 
 // Roster tab 已移至 Logbook（個人資料集中管理）
 // KneeBoard 僅保留 #roster?fn=XXX&date=YYYYMMDD 深連結機制供 Logbook 跳轉使用
 const TABS = [
-  { id: 'home',       label: 'Home',         icon: '🏠', mod: Home       },
-  { id: 'flightcrew', label: 'Flight Crew',  icon: '✈️', mod: FlightCrew },
-  { id: 'pa',         label: 'PA',           icon: '🎙', mod: PA         },
-  { id: 'tools',      label: 'Tools',        icon: '🔧', mod: Tools      },
-  { id: 'settings',   label: '設定',          icon: '⚙️', mod: Settings   },
+  { id: 'home',       label: 'Home',         icon: 'home', mod: Home       },
+  { id: 'flightcrew', label: 'Flight Crew',  icon: 'plane', mod: FlightCrew },
+  { id: 'pa',         label: 'PA',           icon: 'mic', mod: PA         },
+  { id: 'tools',      label: 'Tools',        icon: 'wrench', mod: Tools      },
+  { id: 'settings',   label: '設定',          icon: 'sliders', mod: Settings   },
 ];
 
 let activeTabId    = 'home';
@@ -25,6 +26,7 @@ let _clockTimer    = null;
 let _sbSearching   = false;
 let _sbDate        = todayStr().replace(/-/g, '');  // 恆為無破折號 YYYYMMDD
 let _isOffline     = !navigator.onLine;
+let _sbOpen        = false;   // 查詢面板；沒有航班時一律展開
 let subbarEl       = null;
 const mainEl       = document.getElementById('main');
 const topbarEl     = document.getElementById('topbar');
@@ -48,6 +50,7 @@ function init() {
     if (e.target.closest('#version-btn')) location.assign(new URL('update.html', document.baseURI));
   });
 
+  setNightMode(nightMode());
   _ensureSubbar();
   _buildTabBar();
   _buildSidebar();
@@ -86,7 +89,7 @@ function init() {
 
   // C2：連線狀態橫幅
   window.addEventListener('offline', () => { _isOffline = true;  _renderSubbar(); });
-  window.addEventListener('online',  () => { _isOffline = false; _renderSubbar(); showToast('✅ 網路已恢復'); });
+  window.addEventListener('online',  () => { _isOffline = false; _renderSubbar(); showToast('網路已恢復'); restoreSessions(); });
 
   if ('serviceWorker' in navigator) {
     _initServiceWorker();
@@ -111,7 +114,7 @@ function _initServiceWorker() {
   sw.addEventListener('controllerchange', () => {
     if (!hadController || reloaded) return;
     reloaded = true;
-    showToast('✅ 應用程式已更新至最新版本');
+    showToast('應用程式已更新至最新版本');
     setTimeout(() => window.location.reload(), 800);
   });
 
@@ -157,7 +160,7 @@ function _handleRosterHash() {
       const pairing = JSON.parse(atob(dataB64));
       if (pairing?.date && pairing?.legs?.length) {
         Roster.savePairing(pairing);
-        showToast(`✅ ${pairing.date.slice(4,6)}/${pairing.date.slice(6,8)} 班表已匯入`);
+        showToast(`${pairing.date.slice(4,6)}/${pairing.date.slice(6,8)} 班表已匯入`);
         // 匯入後停在 home（Roster tab 已移除）；若當日班表存在，下方 kb-load-flight
         // 流程會自動載入首段 briefing 並切到 flightcrew
         if (Roster.getRoster().find(r => r.date === pairing.date)) {
@@ -241,10 +244,7 @@ window.addEventListener('kb-switch-tab', (e) => {
 
 function _utcNow() {
   const n = new Date();
-  const hh = String(n.getUTCHours()).padStart(2, '0');
-  const mm = String(n.getUTCMinutes()).padStart(2, '0');
-  const ss = String(n.getUTCSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
+  return n.toISOString().slice(11, 19);
 }
 
 function _startClock() {
@@ -270,12 +270,23 @@ function _topbarBrand() {
 // Topbar 右側：UTC 時鐘
 function _topbarRight() {
   return `<div class="topbar-right">
+    ${store.flight ? `<button type="button" class="topbar-btn" id="topbar-search" aria-label="${_sbOpen ? '收合查詢' : '查詢航班'}" aria-expanded="${_sbOpen}">${icon(_sbOpen ? 'close' : 'search', 22)}</button>` : ''}
     <div class="topbar-utc">
       <span class="topbar-utc-label">UTC</span>
       <span id="topbar-utc-time">${_utcNow()}</span>
     </div>
   </div>`;
 }
+
+// 查詢面板（查詢列、航段切換、夜間降亮）只在需要時展開，把畫面讓給內容
+function _setSearchOpen(open) {
+  _sbOpen = open;
+  _renderTopBar();
+  _renderSearchBar();
+  _renderSubbar();
+  if (open) searchbarEl.querySelector('#sb-flt-input')?.focus();
+}
+topbarEl.addEventListener('click', e => { if (e.target.closest('#topbar-search')) _setSearchOpen(!_sbOpen); });
 
 function _dateStr(d) {
   if (!d) return '';
@@ -292,7 +303,7 @@ function _renderTopBar() {
   if (!f) {
     topbarEl.innerHTML = `
       ${_topbarBrand()}
-      <div class="topbar-empty">尚未選擇航班 — 請在主畫面查詢</div>
+      <div class="topbar-empty">輸入班號查詢航班</div>
       ${_topbarRight()}`;
     return;
   }
@@ -370,11 +381,13 @@ function _renderSubbar() {
   const parts = [];
 
   if (_isOffline) {
-    parts.push(`<div class="offline-banner">📴 離線 — 顯示快取資料</div>`);
+    parts.push(`<div class="offline-banner">離線：顯示快取資料</div>`);
   }
 
   const pairing = Roster.getCurrentPairing();
-  if (pairing && (pairing.legs?.length || 0) >= 2) {
+  const open = _sbOpen || !store.flight;
+  document.body.classList.toggle('sb-closed', !open);
+  if (open && pairing && (pairing.legs?.length || 0) >= 2) {
     const curFn = _normFn(store.flight?.flightNumber);
     const chips = pairing.legs.map(lg => {
       const legFn  = _normFn(lg.flightNumber);
@@ -408,7 +421,7 @@ function _renderSubbar() {
 function _buildTabBar() {
   tabbarEl.innerHTML = TABS.map(t => `
     <button class="tab-btn ${t.id === activeTabId ? 'active' : ''}" data-tab="${t.id}">
-      <span class="tab-icon">${t.icon}</span>
+      <span class="tab-icon">${icon(t.icon, 22)}</span>
       <span>${t.label}</span>
     </button>`).join('');
 
@@ -421,7 +434,7 @@ function _buildSidebar() {
   if (!sidebarEl) return;
   sidebarEl.innerHTML = TABS.map(t => `
     <button class="sidebar-btn ${t.id === activeTabId ? 'active' : ''}" data-tab="${t.id}">
-      <span>${t.icon}</span>
+      <span>${icon(t.icon)}</span>
       <span>${t.label}</span>
     </button>`).join('');
 
@@ -446,6 +459,7 @@ function _switchTab(id) {
 
   // Mount new view
   mainEl.innerHTML = '';
+  mainEl.scrollTop = 0;   // 同一個捲動容器，切頁要回到頂端
   activeView = mainEl;
   const tab = TABS.find(t => t.id === id);
   if (tab?.mod?.mount) tab.mod.mount(activeView);
@@ -462,24 +476,25 @@ function _renderSearchBar() {
     // Flight loaded — topbar already shows flight info, just show search form
     searchbarEl.innerHTML = `
       <div class="sb-search-form">
-        <input class="sb-input" id="sb-flt-input" placeholder="換班號" maxlength="4"
+        <input class="sb-input" id="sb-flt-input" placeholder="班號" inputmode="numeric" aria-label="班號" maxlength="4"
                style="width:72px;font-size:13px">
-        <button class="sb-nav-btn" id="sb-prev">◄</button>
+        <button class="sb-nav-btn" id="sb-prev" aria-label="前一天">‹</button>
         <input type="date" id="sb-date-input" class="sb-date-input"
                value="${_sbDate.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')}">
-        <button class="sb-nav-btn" id="sb-next">►</button>
+        <button class="sb-nav-btn" id="sb-next" aria-label="後一天">›</button>
         <button class="btn btn-ghost btn-sm" id="sb-btn"
-                style="height:44px;padding:0 12px;font-size:12px;white-space:nowrap">查詢</button>
+                style="height:44px;padding:0 12px;font-size:13px;white-space:nowrap">查詢</button>
+        <button type="button" class="sb-nav-btn sb-night" id="sb-night" aria-label="夜間降亮" aria-pressed="${nightMode()}">${icon('moon')}</button>
       </div>`;
   } else {
     // No flight — show prominent search with date picker
     searchbarEl.innerHTML = `
       <div class="sb-search-form">
-        <input class="sb-input" id="sb-flt-input" placeholder="800" maxlength="4">
-        <button class="sb-nav-btn" id="sb-prev">◄</button>
+        <input class="sb-input" id="sb-flt-input" placeholder="800" inputmode="numeric" aria-label="班號" maxlength="4">
+        <button class="sb-nav-btn" id="sb-prev" aria-label="前一天">‹</button>
         <input type="date" id="sb-date-input" class="sb-date-input"
                value="${_sbDate.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')}">
-        <button class="sb-nav-btn" id="sb-next">►</button>
+        <button class="sb-nav-btn" id="sb-next" aria-label="後一天">›</button>
         <button class="btn btn-primary btn-sm" id="sb-btn"
                 style="height:44px;padding:0 16px;font-size:13px;font-weight:700;white-space:nowrap">
           ${_sbSearching ? '查詢中…' : '查詢'}
@@ -503,6 +518,11 @@ function _renderSearchBar() {
 
   dateInput?.addEventListener('change', () => {
     _sbDate = dateInput.value.replace(/-/g, '');
+  });
+
+  searchbarEl.querySelector('#sb-night')?.addEventListener('click', e => {
+    setNightMode(!nightMode());
+    e.currentTarget.setAttribute('aria-pressed', String(nightMode()));
   });
 
   prevBtn?.addEventListener('click', () => _shiftSbDate(-1));
@@ -561,9 +581,10 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
       date:         data.date,
     });
     storage.saveLastSearch({ flight, dep: data.dep, dest: data.dest });
-    if (data._source === 'cache') showToast(`📴 無法連線，JX${flight} 顯示離線資料`);
-    else showToast(silent ? `✈ 今日 JX${flight} 已自動載入` : `✅ JX${flight} 已載入`);
+    if (data._source === 'cache') showToast(`無法連線，JX${flight} 顯示離線資料`);
+    else showToast(silent ? `今日 JX${flight} 已自動載入` : `JX${flight} 已載入`);
     // 查詢成功自動進 Flight Crew（僅在 switchTab 時；silent auto-load 停在 Home）
+    if (_sbOpen) _setSearchOpen(false);
     if (switchTab) _switchTab('flightcrew');
 
     // Background preloads
@@ -578,7 +599,7 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
         _switchTab('home');
       }
     } else if (!silent) {
-      showToast(`❌ ${e.message}`);
+      showToast(e.message, true);
     }
   } finally {
     _sbSearching = false;

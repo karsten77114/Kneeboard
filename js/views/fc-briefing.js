@@ -4,26 +4,46 @@ import storage from '../services/storage.js';
 import { preloadElbForFlight, preloadMetarForFlight, fetchGate, fetchAirportWeather } from '../services/api.js';
 import { flightTimes, RANK } from '../notam-time.js';
 import { digestNotams, quickTags, navaidImpact } from '../notam-digest.js';
-import { fuelStr, weightPct, weightClass, weightColor, showToast, toICAO, localDepDate, metarObsTime, elbWarningHtml, normalizeReg, shouldLoadElb } from '../utils.js';
+import { cabinText, melBlocks } from '../cabin-text.js';
+import { formatDateDisplay, fuelStr, fuelTon, weightPct, weightClass, weightColor, showToast, toICAO, localDepDate, metarObsTime, elbWarningHtml, normalizeReg, shouldLoadElb } from '../utils.js';
 import * as Gate from './fc-gate.js';
+import { icon } from '../icons.js';
+import { defectBadge, defectListHtml, phaseText } from '../elb-format.js';
 
 // Gate Info is reached from a Briefing entry point (demoted from a top-level tab).
 let _view = 'briefing';   // 'briefing' | 'gate'
+let _split = false;        // iPad 橫向：航班卡移到左欄，由 mountSummary 負責
+let _crewOpen = false;     // 客艙簡報是否展開
+let _extra = { key: '', kg: 0 };   // Pilot extra fuel，只屬於目前這份 OFP
 
-export function mount(container) {
+// 訂閱 store 重繪；正在輸入時先不重繪，離開欄位後再補，避免鍵盤收起、游標跳掉
+function _live(container, render) {
+  let pending = false;
+  const typing = () => container.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
+  const run = () => { if (typing()) { pending = true; return; } pending = false; render(container); };
+  const onOut = () => setTimeout(() => { if (pending) run(); }, 0);
+  const off = store.subscribe(run);
+  container.addEventListener('focusout', onOut);
+  render(container);
+  return () => { pending = false; off(); container.removeEventListener('focusout', onOut); };
+}
+
+export function mount(container, { split = false } = {}) {
   _view = 'briefing';
-  _render(container);
-  container._unsub = store.subscribe(() => _render(container));
+  _split = split;
+  container._unsub = _live(container, _render);
   // Trigger ELB load on mount — same as ELB tab, so MEL shows without needing to visit ELB first
   _ensureElbLoaded(true);
-  // Auto-fill gate from TDX if dep/dest is a TW airport
-  _autoFillGate();
 }
 
 export function unmount(container) {
   if (_view === 'gate') Gate.unmount(container.querySelector('#brief-gate-panel'));
   if (container._unsub) container._unsub();
 }
+
+// iPad 橫向左欄：航班與 FMS 輸入
+export function mountSummary(el)   { _split = true; el._unsub = _live(el, _renderSide); }
+export function unmountSummary(el) { el._unsub?.(); }
 
 function _briefingReg() {
   const d = store.briefing;
@@ -94,8 +114,8 @@ async function _autoFillGate() {
       storage.set(crewKey, crew);
       const depSrc = gateData.departure?.source || '';
       const arrSrc = gateData.arrival?.source   || '';
-      if (depAuto && gateData.departure?.gate) depAuto.textContent = depSrc === 'TDX' ? '✓ TDX' : '✓ ADB';
-      if (arrAuto && gateData.arrival?.gate)   arrAuto.textContent = arrSrc === 'TDX' ? '✓ TDX' : '✓ ADB';
+      if (depAuto && gateData.departure?.gate) depAuto.textContent = depSrc === 'TDX' ? 'TDX' : 'ADB';
+      if (arrAuto && gateData.arrival?.gate)   arrAuto.textContent = arrSrc === 'TDX' ? 'TDX' : 'ADB';
     }
   } catch {
     // 靜默失敗，不影響簡報頁其他功能
@@ -203,62 +223,26 @@ function _outageCard(d) {
 // ── Main render ──────────────────────────────────────────────────
 
 function _render(container) {
-  if (_view === 'gate') { _renderGate(container); return; }
+  if (_view === 'gate') { if (!container.querySelector('#brief-gate-panel')) _renderGate(container); return; }
 
   const d = store.briefing;
   if (!d) {
     container.innerHTML = `
       <div class="state-screen">
-        <div class="state-icon">📋</div>
+        <div class="state-icon">${icon('clipboard', 44)}</div>
         <div class="state-title">尚未載入簡報</div>
         <div class="state-sub">請先在主畫面查詢航班。</div>
       </div>`;
     return;
   }
   _ensureElbLoaded();
-  _autoFillGate();
 
-  const o      = d.ofp      || {};
-  const t      = d.times    || {};
-  const ac     = d.aircraft || {};
-  const reg    = ac.registration || o.reg || '—';
-  const dep    = d.dep  || '—';
-  const dest   = d.dest || '—';
-  const fltNo  = d.flightNumber || '—';
-
-  const { block, remaining } = _computeBlock(t.std, t.sta, t.ete);
-  const rawFL    = o.cruiseFl || o.flightLevel || _extractFL(d.atsRoute || d.flightRoute || '');
-  const cruiseFL = rawFL ? String(rawFL).replace(/^FL/i, '') : null;
-
-  const crewKey = `crew_${fltNo}_${d.date || ''}`;
-  const crew    = storage.get(crewKey, {});
-
-  // Auto-fill PIC from LIDO if not already set by user
-  if (d.pic && !crew.pic) {
-    crew.pic = d.pic;
-    storage.set(crewKey, crew);
-    // Sync to PA view's captain field
-    localStorage.setItem('kb_captain', d.pic);
-  }
-
-  // Auto-fill OFP No. from LIDO data (read-only, overwrite if changed)
   const lidoOfpNo = d.ofpNumber || '';
-  if (lidoOfpNo && crew.ofp_no !== lidoOfpNo) {
-    crew.ofp_no = lidoOfpNo;
-    storage.set(crewKey, crew);
-  }
 
   container.innerHTML = `
     <div class="view-content">
 
-      ${_arcCard(dep, dest, fltNo, t, cruiseFL, block, remaining, reg, d.date, crew, o)}
-
-      <!-- Gate Info entry (full Gate page opens in-panel) -->
-      <button class="brief-gate-entry" id="brief-gate-btn">
-        <span style="font-size:18px">🚪</span>
-        <span>Gate Info</span>
-        <span style="margin-left:auto;color:var(--text3);font-size:12px">Gate · Terminal · ADS-B ›</span>
-      </button>
+      ${_split ? `<button class="brief-gate-entry" id="brief-gate-btn">${icon('door')}<span>Gate Info</span><small>Gate · Terminal · ADS-B ›</small></button>` : '<div id="brief-summary"></div>'}
 
       <!-- NOTAM 停用設施摘要 -->
       ${_outageCard(d)}
@@ -283,25 +267,13 @@ function _render(container) {
         </div>
       </div>
 
-      <!-- Fuel + Weight -->
-      <div class="grid2" style="margin-bottom:10px">
-        <div class="card">
-          <div class="card-title">Fuel Plan</div>
-          ${_fuelRows(o)}
-        </div>
-        <div class="card">
-          <div class="card-title">Weight</div>
-          ${_weightBars(d.weight, o)}
-        </div>
-      </div>
+      ${_split ? '' : _fuelWeight(d)}
 
     </div>`;
 
-  _applyStyles();
+  if (!_split) _renderSummary(container.querySelector('#brief-summary'));
   _renderMEL();
-  _loadWeather(dep, dest);
-  _loadAirportWeather(dep, dest);
-  _bindFuel(o);
+  if (!_split) _bindFuel(d.ofp || {});
   // 展開狀態記在模組內，背景更新重繪時才不會自己收起來
   container.querySelectorAll('.nd-tabs button').forEach(btn => btn.addEventListener('click', () => {
     _ndTab = btn.dataset.tab;
@@ -314,7 +286,52 @@ function _render(container) {
     _view = 'gate';
     _render(container);
   });
-  setTimeout(() => _bindCrew(crewKey, fltNo, dep, dest, t, cruiseFL, block), 0);
+}
+
+const _fuelWeight = d => `<div class="grid2" style="margin-bottom:10px">
+    <div class="card"><div class="card-title">Fuel Plan</div>${_fuelRows(d.ofp || {})}</div>
+    <div class="card"><div class="card-title">Weight</div>${_weightBars(d.weight, d.ofp || {})}</div>
+  </div>`;
+
+// iPad 左欄：航班卡＋油量與重量
+function _renderSide(el) {
+  _renderSummary(el);
+  const d = store.briefing;
+  if (!d) return;
+  el.insertAdjacentHTML('beforeend', _fuelWeight(d));
+  _bindFuel(d.ofp || {});
+}
+
+// 航班卡：路線、時間、登機門、FMS 輸入、客艙簡報
+function _renderSummary(el) {
+  const d = store.briefing;
+  if (!d) { el.innerHTML = ''; return; }
+  const o = d.ofp || {}, t = d.times || {};
+  const dep = d.dep || '—', dest = d.dest || '—', fltNo = d.flightNumber || '—';
+  const { block, remaining } = _computeBlock(t.std, t.sta, t.ete);
+  const rawFL    = o.cruiseFl || o.flightLevel || _extractFL(d.atsRoute || d.flightRoute || '');
+  const cruiseFL = rawFL ? String(rawFL).replace(/^FL/i, '') : null;
+
+  const crewKey = `crew_${fltNo}_${d.date || ''}`;
+  const crew    = storage.get(crewKey, {});
+  // Auto-fill PIC from LIDO if not already set by user
+  if (d.pic && !crew.pic) {
+    crew.pic = d.pic;
+    storage.set(crewKey, crew);
+    localStorage.setItem('kb_captain', d.pic);   // Sync to PA view's captain field
+  }
+  // Auto-fill OFP No. from LIDO data (read-only, overwrite if changed)
+  if (d.ofpNumber && crew.ofp_no !== d.ofpNumber) {
+    crew.ofp_no = d.ofpNumber;
+    storage.set(crewKey, crew);
+  }
+
+  el.innerHTML = _flightCard(d, { dep, dest, t, o, cruiseFL, block, remaining, crew });
+  el.querySelector('#crew-box').addEventListener('toggle', e => { _crewOpen = e.target.open; });
+  _loadWeather(dep, dest);
+  _loadAirportWeather(dep, dest);
+  _bindCrew(crewKey, fltNo, dep, dest, t, cruiseFL, block);
+  _autoFillGate();
 }
 
 // ── Gate Info full page (mounted in-panel with a back bar) ───────
@@ -322,7 +339,7 @@ function _renderGate(container) {
   container.innerHTML = `
     <div class="wx-backbar">
       <button class="wx-back-btn" id="brief-back">← Briefing</button>
-      <span class="wx-subpage-title">🚪 Gate Info</span>
+      <span class="wx-subpage-title">Gate Info</span>
     </div>
     <div id="brief-gate-panel"></div>`;
 
@@ -353,187 +370,92 @@ function _utcOffset(localHHMM, utcStr) {
   return `UTC${sign}${h}${m ? `:${String(m).padStart(2,'0')}` : ''}`;
 }
 
-function _arcCard(dep, dest, fltNo, t, cruiseFL, block, remaining, reg, date, crew, o) {
-  const std  = t.std  || '—';
-  const sta  = t.sta  || '—';
-  const stdL = t.stdLocal ? t.stdLocal + 'L' : '';
-  const staL = t.staLocal ? t.staLocal + 'L' : '';
-  const stdTZ = _utcOffset(t.stdLocal, t.std);
-  const staTZ = _utcOffset(t.staLocal, t.sta);
-  const ete  = t.ete  || '—';
-  const blockStr = block !== null ? _fmtMins(block) : '—';
-  const remStr   = (remaining !== null && remaining >= 0) ? _fmtMins(remaining) : '—';
+const _kg = v => (v == null || v === '' ? null : Math.round(v).toLocaleString());
+const _mt = v => (v ? Number(v).toFixed(1) : null);
+const _extraKey = d => `${d.flightNumber}_${d.date}_${d.ofpNumber || ''}`;
+const _extraKg = d => (_extra.key === _extraKey(d) ? _extra.kg : 0);
 
-  const dist     = o?.dist     != null ? `${Math.round(o.dist)} NM`            : null;
-  const wcRaw    = o?.wc       != null ? Number(o.wc)                           : null;
-  const wcStr    = wcRaw != null ? (wcRaw >= 0 ? `+${wcRaw}` : `${wcRaw}`) + ' kt' : null;
-  const ciStr    = o?.ci       != null ? `CI ${o.ci}`                           : null;
-  const altnApt  = o?.altnApt  || null;
-  const altnFuel = o?.altnFuel != null ? fuelStr(o.altnFuel)                   : null;
-  const mxshCode = o?.maxShearCode || null;
-  const mxshWpt  = o?.maxShearWpt  || null;
-  const mxshTime = o?.maxShearTime || null;
-  // Main label: "06/NANNO"; second line: "09:25"
-  const mxshVal  = mxshCode && mxshWpt ? `${mxshCode}/${mxshWpt}` : (mxshWpt || null);
+// 航線弧：依表定時間顯示飛行進度
+function _routeArc(ft) {
+  const k = ft ? Math.min(1, Math.max(0, (Date.now() - ft.off) / (ft.on - ft.off))) : 0;
+  // 二次貝茲 (6,34) (90,-8) (174,34)
+  const at = u => [(1 - u) ** 2 * 6 + 2 * (1 - u) * u * 90 + u * u * 174, (1 - u) ** 2 * 34 - 2 * (1 - u) * u * 8 + u * u * 34];
+  const u = Math.min(.95, Math.max(.05, k)), [x, y] = at(u), [x2, y2] = at(u + .01);
+  const deg = Math.atan2(y2 - y, x2 - x) * 180 / Math.PI;
+  return `<svg class="fp-arc" viewBox="0 0 180 42" aria-hidden="true">
+    <defs><linearGradient id="fpG" x1="0" x2="1"><stop offset="0" stop-color="#a07c2e"/><stop offset=".5" stop-color="#f0d080"/><stop offset="1" stop-color="#a07c2e"/></linearGradient>
+      <linearGradient id="fpF" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d4b46a" stop-opacity=".22"/><stop offset="1" stop-color="#d4b46a" stop-opacity="0"/></linearGradient></defs>
+    <path d="M6 34Q90-8 174 34V42H6z" fill="url(#fpF)"/>
+    <path d="M6 34Q90-8 174 34" fill="none" stroke="url(#fpG)" stroke-width="1.6" stroke-dasharray="2 4" stroke-linecap="round"/>
+    <path d="M6 34Q90-8 174 34" fill="none" stroke="#f0d080" stroke-width="2" pathLength="100" stroke-dasharray="${(k * 100).toFixed(1)} 200" ${k ? '' : 'opacity="0"'}/>
+    <circle cx="6" cy="34" r="3.500" fill="#d4b46a"/><circle cx="174" cy="34" r="3" fill="var(--card)" stroke="#d4b46a" stroke-width="1.6"/>
+    <path d="M9 0L-6-6-3 0-6 6z" fill="#fff" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${deg.toFixed(1)})"/>
+  </svg>`;
+}
 
-  const statsItems = [
-    wcStr   ? { label:'WIND COMP', val: wcStr, cls: wcRaw < 0 ? 'neg' : 'pos' }            : null,
-    mxshVal ? { label:'MAX SHEAR', val: mxshVal, val2: mxshTime || null }                    : null,
-    ciStr   ? { label:'COST INDEX', val: ciStr }                                   : null,
-    altnApt ? { label:'ALTN',        val: altnApt }                                 : null,
-  ].filter(Boolean);
-  const statsHtml = statsItems.length ? `
-    <div class="arc-stats">
-      ${statsItems.map(s => `
-        <div class="arc-stat">
-          <div class="arc-stat-lbl">${s.label}</div>
-          <div class="arc-stat-val${s.cls ? ' arc-stat-' + s.cls : ''}">${s.val}</div>
-          ${s.val2 ? `<div class="arc-stat-val2">${s.val2}</div>` : ''}
-        </div>`).join('')}
-    </div>` : '';
-
-  const statusChip = _elbStatusChip();
-
-  // ── SVG coordinate space: 500 × 200 (aspect 5:2, matches container)
-  //  Left panel:  x = 0 → 90   (18%)  — slopes start at x=90, giving side text more room
-  //  Center:      x = 90 → 410
-  //  Right panel: x = 410 → 500 (18%)
-  //  JX label:    y = 0 → 30
-  //  Cruise line: y = 45
-  //  Cruise zone: y = 45 → 148
-  //  Ground line: y = 148   (74%)
-  //  Gate zone:   y = 148 → 200
-  //
-  //  Bezier: M 90,148 C 125,148 165,45 200,45 L 300,45 C 335,45 375,148 410,148
-  //  Plateau x=200–300 (flat cruise zone), 35px symmetric bezier arms both ends
-
-  return `
-    <div class="card arc-wrap" style="margin-bottom:10px">
-
-      <!-- ── Fixed-aspect-ratio container (5:2) — all text absolutely positioned
-           Relative positions NEVER change regardless of screen width.
-           Font sizes scale with viewport via clamp() but positions stay fixed. ── -->
-      <div class="arc-va">
-
-        <!-- Background SVG: preserveAspectRatio=none fills container exactly -->
-        <svg class="arc-svg" viewBox="0 0 500 200" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id="fpGrad" x1="0" y1="0" x2="500" y2="0" gradientUnits="userSpaceOnUse">
-              <stop offset="0%"   stop-color="#c49a3c" stop-opacity="0.55"/>
-              <stop offset="24%"  stop-color="#c49a3c" stop-opacity="0.88"/>
-              <stop offset="50%"  stop-color="#f0d080" stop-opacity="1"/>
-              <stop offset="76%"  stop-color="#c49a3c" stop-opacity="0.88"/>
-              <stop offset="100%" stop-color="#c49a3c" stop-opacity="0.55"/>
-            </linearGradient>
-            <linearGradient id="fpFill" x1="0" y1="0" x2="0" y2="200" gradientUnits="userSpaceOnUse">
-              <stop offset="0%"   stop-color="#c49a3c" stop-opacity="0.14"/>
-              <stop offset="100%" stop-color="#c49a3c" stop-opacity="0"/>
-            </linearGradient>
-            <filter id="fpGlow" x="-5%" y="-60%" width="110%" height="220%">
-              <feGaussianBlur in="SourceGraphic" stdDeviation="4"/>
-            </filter>
-          </defs>
-          <!-- Fill inside profile -->
-          <path d="M 90,148 C 125,148 165,45 200,45 L 300,45 C 335,45 375,148 410,148 L 410,200 L 90,200 Z"
-            fill="url(#fpFill)"/>
-          <!-- Glow -->
-          <path d="M 90,148 C 125,148 165,45 200,45 L 300,45 C 335,45 375,148 410,148"
-            stroke="#f0d080" stroke-width="5" fill="none" opacity="0.15"
-            filter="url(#fpGlow)" stroke-linecap="round" stroke-linejoin="round"/>
-          <!-- Ground dashes within side panels (x=0→90, x=410→500) -->
-          <line x1="0"   y1="148" x2="90"  y2="148"
-            stroke="url(#fpGrad)" stroke-width="2.5" stroke-dasharray="10 6"
-            stroke-linecap="round" opacity="0.65"/>
-          <line x1="410" y1="148" x2="500" y2="148"
-            stroke="url(#fpGrad)" stroke-width="2.5" stroke-dasharray="10 6"
-            stroke-linecap="round" opacity="0.65"/>
-          <!-- Main bezier profile -->
-          <path d="M 90,148 C 125,148 165,45 200,45 L 300,45 C 335,45 375,148 410,148"
-            stroke="url(#fpGrad)" stroke-width="3" fill="none"
-            stroke-linecap="round" stroke-linejoin="round"/>
-          <!-- Endpoint dots -->
-          <circle cx="90"  cy="148" r="5.5" fill="#c49a3c" opacity="0.9"/>
-          <circle cx="410" cy="148" r="5.5" fill="#c49a3c" opacity="0.62"/>
-        </svg>
-
-        <!-- ── Left side: DEP info (top=5%, width=22%) ── -->
-        <div class="arc-side-l">
-          <div class="arc-icao">${toICAO(dep)}</div>
-          <div class="arc-utc">${std}</div>
-          ${stdL ? `<div class="arc-loc">${stdL}${stdTZ ? `<span class="arc-tz-chip">${stdTZ}</span>` : ''}</div>` : ''}
-          <div id="awx-${toICAO(dep)}">${_wxWidgetHtml(toICAO(dep), store.airportWeather?.[toICAO(dep)], 'l')}</div>
-        </div>
-
-        <!-- ── Right side: ARR info (top=5%, right=2%) ── -->
-        <div class="arc-side-r">
-          <div class="arc-icao">${toICAO(dest)}</div>
-          <div class="arc-utc">${sta}</div>
-          ${staL ? `<div class="arc-loc">${staTZ ? `<span class="arc-tz-chip">${staTZ}</span>` : ''}${staL}</div>` : ''}
-          <div id="awx-${toICAO(dest)}">${_wxWidgetHtml(toICAO(dest), store.airportWeather?.[toICAO(dest)], 'r')}</div>
-        </div>
-
-        <!-- ── Flight number: top center ── -->
-        <div class="arc-abs-c arc-flt-pos">${fltNo}</div>
-
-        <!-- ── FL label: just above cruise line (cruise at 22.5% of height) ── -->
-        ${cruiseFL ? `<div class="arc-abs-c arc-fl-pos">FL${cruiseFL}${o?.cruiseTemp ? `<span class="arc-fl-temp">/${o.cruiseTemp.replace('°C','')}</span>` : ''}</div>` : ''}
-
-        <!-- ── ETE + info: inside cruise zone (center ~48%) ── -->
-        <div class="arc-abs-c arc-ete-pos">
-          <div class="arc-ete">${ete}</div>
-          <div class="arc-ete-sub">Block <strong>${blockStr}</strong> · Remain <strong>${remStr}</strong></div>
-          ${dist ? `<div class="arc-ete-sub" style="margin-top:1px;color:var(--text3)">${dist}</div>` : ''}
-          ${statusChip ? `<div style="margin-top:4px;display:flex;justify-content:center">${statusChip}</div>` : ''}
-        </div>
-
-        <!-- ── Gate left: bottom of left panel ── -->
-        <div class="arc-gate-l">
-          <span id="c-dep-term" class="arc-term-chip"
-            style="display:${crew.dep_term ? 'inline' : 'none'}">T${_esc(crew.dep_term||'')}</span>
-          <span class="arc-glbl">GATE</span>
-          <input id="c-dep" class="input arc-gi" type="text"
-            value="${_esc(crew.dep_gate||'')}" placeholder="B3"/>
-          <span id="c-dep-auto" style="font-size:10px;color:var(--green)"></span>
-        </div>
-
-        <!-- ── Gate right: bottom of right panel ── -->
-        <div class="arc-gate-r">
-          <span id="c-arr-auto" style="font-size:10px;color:var(--green)"></span>
-          <span class="arc-glbl">GATE</span>
-          <input id="c-arr" class="input arc-gi" type="text"
-            value="${_esc(crew.arr_gate||'')}" placeholder="A8"/>
-          <span id="c-arr-term" class="arc-term-chip"
-            style="display:${crew.arr_term ? 'inline' : 'none'}">T${_esc(crew.arr_term||'')}</span>
-        </div>
-
-      </div><!-- end arc-va -->
-
-      <!-- ── PIC / CIC row ── -->
-      <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
-        <span class="brief-lbl" style="margin:0;white-space:nowrap">PIC</span>
-        <input id="c-pic" class="input" type="text" placeholder="姓名"
-          value="${_esc(crew.pic||'')}" style="flex:1;min-width:80px;height:32px;padding:4px 8px;font-size:13px"/>
-        <span class="brief-lbl" style="margin:0;white-space:nowrap">CIC</span>
-        <input id="c-cic" class="input" type="text" placeholder="姓名"
-          value="${_esc(crew.cic||'')}" style="flex:1;min-width:80px;height:32px;padding:4px 8px;font-size:13px"/>
-      </div>
-
-      <!-- ── Below visual area: WATER row + WX NOTE (full-width auto-resize) ── -->
-      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-        <span class="brief-lbl" style="margin:0;white-space:nowrap">WATER</span>
-        <input id="c-water" class="input" type="number" min="0" max="100"
-          value="${crew.water_pct ?? ''}"
-          style="width:64px;height:36px;padding:6px 8px;text-align:center"/>
-        <span class="brief-lbl" style="margin:0">%</span>
-        <div style="flex:1"></div>
-        <button id="c-copy" class="btn-copy-sm" title="Copy crew brief">📋 INFO TO CABIN</button>
-      </div>
-      <textarea id="c-wx" class="input arc-wx-ta" placeholder="wx note…"
-        rows="2">${_esc(crew.wx_note||'')}</textarea>
-
-      ${statsHtml}
-
+function _flightCard(d, { dep, dest, t, o, cruiseFL, block, remaining, crew }) {
+  const side = (ap, z, loc, r) => {
+    const icao = toICAO(ap), tz = _utcOffset(loc, z);
+    return `<div class="fp-side${r ? ' fp-r' : ''}">
+      <div class="fp-icao">${_esc(icao)}</div>
+      <div class="fp-utc">${_esc(z || '—')}</div>
+      ${loc ? `<div class="fp-loc">${_esc(loc)}L${tz ? `<span>${tz}</span>` : ''}</div>` : ''}
+      <div id="awx-${_esc(icao)}">${_wxWidgetHtml(icao, store.airportWeather?.[icao], r ? 'r' : 'l')}</div>
     </div>`;
+  };
+  const gate = (k, ph) => `<div class="fp-gate"><span id="c-${k}-term" class="fp-term" style="display:${crew[`${k}_term`] ? 'inline' : 'none'}">T${_esc(crew[`${k}_term`] || '')}</span>
+      <label for="c-${k}">GATE</label><input id="c-${k}" class="input" type="text" value="${_esc(crew[`${k}_gate`] || '')}" placeholder="${ph}"/><span id="c-${k}-auto" class="fp-auto"></span></div>`;
+
+  // FMS 輸入：依 INIT A／INIT B 的順序，重量 t、油量 kg
+  const w = (k, a) => _mt(d.weight?.[k]?.planned || o[a]);
+  const extra = _extraKg(d);
+  const total = o.toFuel != null ? o.toFuel + (o.taxiFuel ?? 0) + extra : null;
+  const wc = o.wc != null ? Number(o.wc) : null;
+  const cell = (label, val, sub = '', cls = '', id = '') => `<div class="fms-c ${cls}"><span>${label}${sub ? ` <small>${sub}</small>` : ''}</span><b${id ? ` id="${id}"` : ''}>${val ?? '—'}</b></div>`;
+  const temp = o.cruiseTemp ? _esc(String(o.cruiseTemp).replace('°C', '')) : '';
+  const shear = o.maxShearWpt ? `<div class="fms-line"><span>MAX SHEAR</span><b>${o.maxShearCode ? `${_esc(o.maxShearCode)} / ` : ''}${_esc(o.maxShearWpt)}</b>${o.maxShearTime ? `<small>${_esc(o.maxShearTime)}</small>` : ''}</div>` : '';
+
+  return `<div class="card fp">
+    <div class="fp-top">
+      ${side(dep, t.std, t.stdLocal, false)}
+      <div class="fp-mid">
+        ${_routeArc(flightTimes(d.date, t.std, t.sta))}
+        <div class="fp-ete">${_esc(t.ete || '—')}</div>
+        <div class="fp-sub">Block <b>${block !== null ? _fmtMins(block) : '—'}</b>・餘 <b>${remaining !== null ? _fmtMins(remaining) : '—'}</b></div>
+        ${o.dist != null ? `<div class="fp-sub">${Math.round(o.dist).toLocaleString()} NM</div>` : ''}
+        ${_elbStatusChip()}
+      </div>
+      ${side(dest, t.sta, t.staLocal, true)}
+    </div>
+    <div class="fp-gates">${gate('dep', 'B3')}${_split ? '' : `<button type="button" class="fp-gatebtn" id="brief-gate-btn" aria-label="Gate Info">${icon('door')}</button>`}${gate('arr', 'A8')}</div>
+
+    <div class="fms">
+      ${cell('CI', o.ci != null ? _esc(o.ci) : null, '', 'fms-k')}
+      ${cell('CRZ FL', cruiseFL ? `${_esc(cruiseFL)}${temp ? `<i>/${temp}</i>` : ''}` : null, '', 'fms-k')}
+      ${cell('TRIP WIND', wc !== null ? (wc >= 0 ? `+${wc}` : `${wc}`) : null, 'kt', wc < 0 ? 'fms-neg' : 'fms-pos')}
+      ${cell('ALTN', o.altnApt ? _esc(toICAO(o.altnApt)) : null)}
+      ${cell('ZFW', w('zfw', 'zfwPln'), 't', 'fms-k')}
+      ${cell('BLOCK', total === null ? null : fuelTon(total), extra ? `t +${_kg(extra)}kg` : 't', 'fms-k', 'fms-block')}
+      ${cell('TAXI', _kg(o.taxiFuel), 'kg')}
+      ${cell('RTE RSV', _kg(o.contFuel), 'kg')}
+      ${cell('TOW', w('takeoff', 'towPln'), 't')}
+      ${cell('LDW', w('landing', 'ldwPln'), 't')}
+      ${cell('ALTN FUEL', _kg(o.altnFuel), 'kg')}
+      ${cell('FINAL', _kg(o.finalFuel), 'kg')}
+    </div>
+    ${shear}
+
+    <details id="crew-box" class="fp-crew" ${_crewOpen ? 'open' : ''}>
+      <summary>${icon('clipboard', 18)}<span>客艙簡報</span><small>${crew.pic ? `PIC ${_esc(crew.pic)}` : ''}</small></summary>
+      <div class="fp-form">
+        <label>PIC<input id="c-pic" class="input" type="text" placeholder="姓名" value="${_esc(crew.pic||'')}"/></label>
+        <label>CIC<input id="c-cic" class="input" type="text" placeholder="姓名" value="${_esc(crew.cic||'')}"/></label>
+        <label class="fp-water">WATER %<input id="c-water" class="input" type="number" min="0" max="100" value="${crew.water_pct ?? ''}"/></label>
+      </div>
+      <textarea id="c-wx" class="input fp-note" placeholder="wx note…" rows="2">${_esc(crew.wx_note||'')}</textarea>
+      <button id="c-copy" class="btn btn-ghost btn-sm btn-full">複製 INFO TO CABIN</button>
+    </details>
+  </div>`;
 }
 
 // ── Block time helpers ───────────────────────────────────────────
@@ -626,7 +548,7 @@ function _staleObs(icaoOrEntry) {
 
 function _wxInlineHtml(c) {
   if (!c || c.loading) return '<div class="wx-spin-sm"></div>';
-  if (c.error) return `<div style="color:var(--text3);font-size:10px">—</div>`;
+  if (c.error) return `<div style="color:var(--text3);font-size:11px">—</div>`;
   const metar = c.metar || '';
 
   const windM = metar.match(/\b(VRB|\d{3})(\d{2,3})(G\d{2,3})?KT\b/);
@@ -644,14 +566,14 @@ function _wxInlineHtml(c) {
   }
 
   const items = [wind, temp, cloud].filter(Boolean);
-  if (!items.length) return `<div style="color:var(--text3);font-size:10px">—</div>`;
+  if (!items.length) return `<div style="color:var(--text3);font-size:11px">—</div>`;
 
   const mono = "font-family:'JetBrains Mono','SF Mono',monospace";
   // Line 1: wind + temp, Line 2: cloud — each fits in narrow side panel
   const line1 = [wind, temp].filter(Boolean).map(_esc).join(' ');
   const line2 = cloud ? _esc(cloud) : '';
   const html  = line2 ? `${line1}<br>${line2}` : line1;
-  return `<div style="${mono};font-size:clamp(11px,1.8vw,14px);color:var(--text);line-height:1.5">${html}${_staleObs(c) ? `<br><span style="color:#f59e0b;font-size:10px">⚠ ${_staleObs(c)} 觀測</span>` : ''}</div>`;
+  return `<div style="${mono};font-size:clamp(11px,1.8vw,14px);color:var(--text);line-height:1.5">${html}${_staleObs(c) ? `<br><span style="color:#f59e0b;font-size:11px">⚠ ${_staleObs(c)} 觀測</span>` : ''}</div>`;
 }
 
 // ── Weather text summary (for copy output) ───────────────────────
@@ -699,27 +621,25 @@ function _fuelRows(o) {
   const taxiFuel = o.taxiFuel ?? 0;
   const blockFuel = toFuel + taxiFuel;
 
-  const rowHtml = items.map(f => {
-    const dim = f.val === 0 ? 'opacity:.35;' : '';
-    return `<div class="data-row" style="${dim}">
+  const zero = items.filter(f => !f.val).map(f => f.label);
+  const rowHtml = items.filter(f => f.val).map(f => `<div class="data-row">
       <span class="data-label">${f.label}</span>
       <span class="data-val">${fuelStr(f.val)}</span>
-    </div>`;
-  }).join('');
+    </div>`).join('') + (zero.length ? `<div class="fuel-zero">0 kg：${zero.join('、')}</div>` : '');
 
   // ── Top section: Total Fuel (editable via Pilot Extra) ──
   const blockFuelHtml = `
     <div id="fuel-block-row" style="background:var(--surface);border-radius:8px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center">
       <span style="font-weight:700">Total Fuel</span>
-      <span id="fuel-block-val" style="color:var(--gold);font-size:17px;font-weight:800;font-family:'JetBrains Mono','SF Mono',monospace">${fuelStr(blockFuel)}</span>
+      <span id="fuel-block-val" style="color:var(--gold);font-size:17px;font-weight:800;font-family:'JetBrains Mono','SF Mono',monospace">${fuelStr(blockFuel + _extraKg(store.briefing))}</span>
     </div>`;
 
   const captainHtml = `
     <div class="data-row">
       <span class="data-label" style="color:var(--text2)">+ Pilot Extra Request</span>
       <div style="display:flex;align-items:center;gap:6px">
-        <input id="fuel-captain-extra" type="number" min="0" step="100" value="0"
-          class="input" style="width:90px;height:32px;text-align:right;padding:4px 8px;font-size:13px">
+        <input id="fuel-captain-extra" type="number" min="0" step="100" value="${_extraKg(store.briefing) || ''}" placeholder="0"
+          class="input" style="width:96px;height:44px;text-align:right;padding:4px 8px;font-size:15px">
         <span style="color:var(--text3);font-size:13px">kg</span>
       </div>
     </div>`;
@@ -746,8 +666,11 @@ function _bindFuel(o) {
   if (!input || !display) return;
   const base = (o.toFuel ?? 0) + (o.taxiFuel ?? 0);
   input.addEventListener('input', () => {
-    const extra = parseInt(input.value) || 0;
+    const extra = Math.max(0, parseInt(input.value, 10) || 0);
+    _extra = { key: _extraKey(store.briefing), kg: extra };
     display.textContent = fuelStr(base + extra);
+    const cell = document.getElementById('fms-block');   // 首卡的 BLOCK FUEL 一起更新
+    if (cell && o.toFuel != null) { cell.textContent = fuelTon(base + extra); cell.parentElement.querySelector('small').textContent = extra ? `t +${_kg(extra)}kg` : 't'; }
   });
 }
 
@@ -778,7 +701,7 @@ function _weightBars(weight, o) {
       <div class="w-bar-track"><div class="w-bar-fill ${cls}" style="width:${pct}%"></div></div>
       <div class="w-bar-nums">
         <span>${w.pln.toFixed(1)}</span>
-        <span>MAX ${w.lim.toFixed(1)} MT</span>
+        <span>MAX ${w.lim.toFixed(1)} t・餘裕 ${(w.lim - w.pln).toFixed(1)}</span>
       </div>
     </div>`;
   }).join('');
@@ -793,12 +716,7 @@ function _crewText(fltNo, dep, dest, t, cruiseFL, crew, block) {
   const water = (crew.water_pct != null) ? crew.water_pct + '%' : null;
   const wx    = crew.wx_note || 'smooth flight expected';
 
-  // Gate format: "DEP T4 Gate 57 · ARR T1 Gate B6"
-  const depGateStr = crew.dep_gate
-    ? `DEP${crew.dep_term ? ' T' + crew.dep_term : ''} Gate ${crew.dep_gate}` : '';
-  const arrGateStr = crew.arr_gate
-    ? `ARR${crew.arr_term ? ' T' + crew.arr_term : ''} Gate ${crew.arr_gate}` : '';
-  const gates = [depGateStr, arrGateStr].filter(Boolean).join(' · ');
+  const gate = (term, g) => (g ? [term && `T${term}`, `Gate ${g}`].filter(Boolean).join(' ') : '');
 
   // Prefer Open-Meteo human-readable weather; fall back to METAR parse
   const _awxDep  = store.airportWeather?.[toICAO(dep)];
@@ -808,22 +726,17 @@ function _crewText(fltNo, dep, dest, t, cruiseFL, crew, block) {
   const destWx = (_awxDest?.condition ? `${_awxDest.temp}°C  ${_awxDest.condition}` : null)
               || _wxSummaryText(store.wxData[toICAO(dest)], { noWind: true });
   const obsNote = ap => { const z = _staleObs(toICAO(ap)); return z ? ` (obs ${z})` : ''; };
-  const wxAirports = [
-    depWx  ? `${dep}  ${depWx}${obsNote(dep)}`  : null,
-    destWx ? `${dest}  ${destWx}${obsNote(dest)}` : null,
-  ].filter(Boolean).join('\n');
-
-  return [
-    `${fltNo}  ${dep} → ${dest}`,
-    crew.pic ? `PIC ${crew.pic}` : null,
-    `STD ${t.std||'—'}  STA ${t.sta||'—'}`,
-    `ETE ${ete}  Block ${blk}`,
-    `Cruise FL${fl}`,
-    gates,
-    water ? `Water ${water}` : null,
-    wxAirports,
-    `Wx: ${wx}`,
-  ].filter(Boolean).join('\n');
+  const d = store.briefing || {};
+  const elb = store.elbData?.reg === _briefingReg() ? store.elbData : null;   // 別架飛機的 MEL 不可用
+  const at = (utc, loc) => `${utc || '—'}${loc ? ` (${loc}L)` : ''}`;
+  return cabinText({
+    flight: fltNo, dep, dest, date: formatDateDisplay(d.date), reg: _briefingReg(), pic: crew.pic, cic: crew.cic,
+    std: at(t.std, t.stdLocal), sta: at(t.sta, t.staLocal), ete, block: blk, fl, water, wx,
+    depGate: gate(crew.dep_term, crew.dep_gate), arrGate: gate(crew.arr_term, crew.arr_gate),
+    depWx:  depWx  && `${dep}: ${depWx}${obsNote(dep)}`,
+    destWx: destWx && `${dest}: ${destWx}${obsNote(dest)}`,
+    mel: melBlocks(elb),
+  });
 }
 
 function _bindCrew(crewKey, fltNo, dep, dest, t, cruiseFL, block) {
@@ -875,29 +788,21 @@ function _elbStatusChip() {
   const elb = store.elbData;
   // 飛機位置是即時狀態：快取、錯誤或別架飛機的資料都不顯示
   if (!elb || elb.loading || elb.error || elb._source === 'cache' || elb.reg !== _briefingReg()) return '';
-  if (elb.inFlight) {
-    // Aircraft is currently airborne on a previous sector
-    const prev = elb.flights?.[0];
-    const offT = prev?.oooiOff?.actual || prev?.oooiOut?.actual;
-    const callHint = offT
-      ? ` · OFF ${new Date(offT).toLocaleTimeString('zh-TW',{ hour:'2-digit', minute:'2-digit', hour12:false, timeZone:'Asia/Taipei' })}L`
-      : '';
-    return `<span style="font-size:10px;font-weight:700;color:var(--gold);
-      background:rgba(196,154,60,.15);border:1px solid rgba(196,154,60,.3);
-      border-radius:10px;padding:1px 8px;white-space:nowrap">
-      ✈ 在空中${callHint}
-    </span>`;
+  if (elb.current) {
+    const flying = elb.current.phase !== 'open';
+    return `<span class="fp-chip" style="color:var(--${flying ? 'gold' : 'green'});border:1px solid currentColor;
+      border-radius:10px;padding:1px 8px">${_esc(phaseText(elb.current))}</span>`;
   }
   // On ground — show last landing time if available
   const prev = elb.flights?.[0];
   const inT  = prev?.oooiIn?.actual || prev?.oooiOn?.actual;
   const inHint = inT
-    ? ` · IN ${new Date(inT).toLocaleTimeString('zh-TW',{ hour:'2-digit', minute:'2-digit', hour12:false, timeZone:'Asia/Taipei' })}L`
+    ? ` · ${prev.oooiIn?.actual ? 'IN' : 'ON'} ${new Date(inT).toLocaleTimeString('zh-TW',{ hour:'2-digit', minute:'2-digit', hour12:false, timeZone:'Asia/Taipei' })}L`
     : '';
-  return `<span style="font-size:10px;font-weight:700;color:var(--green);
+  return `<span class="fp-chip" style="color:var(--green);
     background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.2);
     border-radius:10px;padding:1px 8px;white-space:nowrap">
-    🛬 在地面${inHint}
+    在地面${inHint}
   </span>`;
 }
 
@@ -920,7 +825,7 @@ function _renderMEL() {
   }
   if (elb.error) {
     body.innerHTML = `
-      <div style="color:var(--red);font-size:13px;margin-bottom:8px">查詢失敗：${elb.error}</div>
+      <div style="color:var(--red);font-size:13px;margin-bottom:8px">查詢失敗：${_esc(elb.error)}</div>
       <button id="mel-retry" style="font-size:12px;font-weight:700;padding:5px 14px;border-radius:8px;
         background:rgba(196,154,60,.12);border:1px solid rgba(196,154,60,.25);color:var(--gold);cursor:pointer">
         重試 Retry
@@ -934,78 +839,13 @@ function _renderMEL() {
     return;
   }
 
-  const logs = elb.mel || [];
-
-  // Separate true MEL/CDL items from OTH (MP tasks / inspections / no MEL ref)
-  const melItems = logs.filter(m => m._refType !== 'OTH');
-  const othItems = logs.filter(m => m._refType === 'OTH');
-
   if (badge) {
+    const b = defectBadge(elb);
     badge.style.display = 'inline-block';
-    if (elb.missingMel) {
-      badge.style.cssText = 'display:inline-block;font-size:12px;font-weight:700;padding:2px 10px;border-radius:12px;background:rgba(245,158,11,.2);color:var(--gold)';
-      badge.textContent = '⚠ 不完整';
-    } else if (!melItems.length) {
-      badge.style.cssText = 'display:inline-block;font-size:12px;font-weight:700;padding:2px 10px;border-radius:12px;background:rgba(34,197,94,.2);color:var(--green)';
-      badge.textContent = othItems.length ? `0 MEL · ${othItems.length} OTH` : '0 MEL';
-    } else {
-      badge.style.cssText = 'display:inline-block;font-size:12px;font-weight:700;padding:2px 10px;border-radius:12px;background:rgba(245,158,11,.2);color:var(--gold)';
-      badge.textContent = othItems.length ? `${melItems.length} MEL · ${othItems.length} OTH` : `${melItems.length} MEL`;
-    }
+    badge.className = `elb-badge elb-badge-${b.level}`;
+    badge.textContent = b.text;
   }
-
-  const warn = elbWarningHtml(elb);
-  if (!logs.length) {
-    body.innerHTML = warn + (elb.missingMel ? '' : '<div style="color:var(--green);font-size:13px;padding:8px 0">✓ 無暫緩故障</div>');
-    return;
-  }
-
-  const catMap = {
-    A:   'rgba(239,68,68,.3);color:var(--red)',
-    B:   'rgba(245,158,11,.3);color:var(--gold)',
-    C:   'rgba(250,204,21,.3);color:#fbbf24',
-    D:   'rgba(148,163,184,.2);color:var(--text2)',
-  };
-
-  function _melRow(m, prefix) {
-    const desc    = m.faultDescription || m.defectDescription || '（無描述）';
-    const cat     = m._category || '';
-    const days    = m._expireDays;
-    const limit   = m._expireLimit;
-    const expCls  = days != null ? (days <= 7 ? 'urgent' : days <= 30 ? 'warn' : 'ok') : '';
-    const expHtml = days != null
-      ? `<span style="font-size:11px;padding:1px 7px;border-radius:10px;${_expStyle(expCls)}">到期 ${days} 天</span>`
-      : limit
-        ? `<span style="font-size:11px;padding:1px 7px;border-radius:10px;background:rgba(148,163,184,.15);color:var(--text3)">到期 ${limit}</span>`
-        : '';
-    const catHtml = cat
-      ? `<span style="font-size:11px;font-weight:700;padding:1px 7px;border-radius:10px;background:${catMap[cat]||'rgba(148,163,184,.2);color:var(--text2)'}">Cat ${cat}</span>` : '';
-    const headerHtml = m._melCode
-      ? `<div style="font-size:12px;font-weight:700;color:var(--gold);margin-bottom:3px">${prefix} ${m._melCode}</div>`
-      : '';
-    return `<div style="padding:10px 0;border-bottom:1px solid var(--border)">
-      ${headerHtml}
-      <div style="font-size:13px;color:var(--text)">${_esc(desc)}</div>
-      <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:4px">
-        ${m.deferralRefNum ? `<span style="font-size:11px;color:var(--text3)">REF ${m.deferralRefNum}</span>` : ''}
-        ${catHtml}${expHtml}
-      </div>
-    </div>`;
-  }
-
-  const sortedMel = [...melItems].sort((a,b) => (a._expireDays ?? Infinity) - (b._expireDays ?? Infinity));
-  const sortedOth = [...othItems].sort((a,b) => (a._expireDays ?? Infinity) - (b._expireDays ?? Infinity));
-
-  let html = sortedMel.map(m => _melRow(m, 'MEL')).join('');
-
-  if (sortedOth.length) {
-    html += `<div style="font-size:11px;font-weight:700;color:var(--text3);letter-spacing:0.6px;
-      text-transform:uppercase;margin-top:14px;margin-bottom:4px;padding-top:10px;
-      border-top:1px solid var(--border)">OTH — Non-MEL Deferred Tasks</div>`;
-    html += sortedOth.map(m => _melRow(m, 'OTH')).join('');
-  }
-
-  body.innerHTML = warn + html;
+  body.innerHTML = elbWarningHtml(elb) + defectListHtml(elb);
 }
 
 // ── ATC route ────────────────────────────────────────────────────
@@ -1019,15 +859,6 @@ function _extractRoute(raw) {
 
 // ── Shared helpers ───────────────────────────────────────────────
 
-function _expStyle(cls) {
-  const map = {
-    urgent: 'background:rgba(239,68,68,.2);color:var(--red)',
-    warn:   'background:rgba(245,158,11,.2);color:var(--gold)',
-    ok:     'background:rgba(148,163,184,.15);color:var(--text2)',
-  };
-  return map[cls] || map.ok;
-}
-
 function _dateLabel(yyyymmdd) {
   if (!yyyymmdd || yyyymmdd.length < 8) return '';
   const months = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
@@ -1036,222 +867,4 @@ function _dateLabel(yyyymmdd) {
 
 function _esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
-}
-
-// ── Styles ───────────────────────────────────────────────────────
-
-const _STYLE_VER = 'briefing-style-v47';
-function _applyStyles() {
-  if (document.getElementById(_STYLE_VER)) return;
-  // Remove any old version of the style element so updated CSS always wins
-  document.querySelectorAll('[id^="briefing-style"]').forEach(el => el.remove());
-  const s = document.createElement('style');
-  s.id = _STYLE_VER;
-  s.textContent = `
-    :root { --gold:#c49a3c; --gold-lt:#f0d080; --gold-glow:rgba(196,154,60,.25); }
-    .grid2f { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-
-    /* ══════════════════════════════════════════════════════════════
-       Arc Visual Area — fixed-aspect-ratio container (5:2)
-       ALL text absolutely positioned so relative layout NEVER changes.
-       Minimum 170 px, maximum 280 px.  Font sizes scale via clamp().
-       ══════════════════════════════════════════════════════════════ */
-    .arc-va {
-      position: relative;
-      width: 100%;
-      aspect-ratio: 5 / 2;
-      min-height: 170px;
-      max-height: 280px;
-      overflow: hidden;
-    }
-
-    /* SVG background — stretched to fill container exactly */
-    .arc-svg {
-      position: absolute;
-      top: 0; left: 0; width: 100%; height: 100%;
-    }
-
-    /* Shared absolute-center helper (horizontal only) */
-    .arc-abs-c {
-      position: absolute;
-      left: 50%;
-      transform: translateX(-50%);
-      white-space: nowrap;
-      text-align: center;
-      z-index: 2;
-    }
-
-    /* ── Side panels: top-anchored, clipped to own width ── */
-    .arc-side-l, .arc-side-r {
-      position: absolute;
-      top: 5%; width: 22%; z-index: 2;
-      overflow: visible;
-    }
-    .arc-side-l { left: 2%; }
-    .arc-side-r { right: 2%; text-align: right; }
-
-    /* ICAO code — largest text in side panel */
-    .arc-icao {
-      font-size: clamp(17px, 3.5vw, 22px);
-      font-weight: 800; letter-spacing: -.5px; line-height: 1.1;
-      color: var(--text);
-    }
-    /* UTC time */
-    .arc-utc {
-      font-family: 'JetBrains Mono','SF Mono',monospace;
-      font-size: clamp(14px, 2.8vw, 19px);
-      font-weight: 800; line-height: 1.2; color: var(--text);
-    }
-    /* Local time */
-    .arc-loc { font-size: clamp(9px, 1.4vw, 12px); color: var(--text2);
-               display:flex; align-items:center; gap:3px; flex-wrap:wrap; }
-    .arc-side-r .arc-loc { justify-content: flex-end; }
-    /* UTC offset chip — e.g. UTC-7, UTC+8 */
-    .arc-tz-chip {
-      font-family: 'JetBrains Mono','SF Mono',monospace;
-      font-size: clamp(8px, 1.1vw, 10px);
-      font-weight: 700; line-height: 1;
-      color: var(--text3);
-      background: rgba(255,255,255,0.07);
-      border: 0.5px solid rgba(255,255,255,0.13);
-      border-radius: 3px;
-      padding: 1px 4px;
-      white-space: nowrap; flex-shrink: 0;
-    }
-    /* WX data — allow wrapping within panel, break at spaces */
-    .arc-wx  { font-size: clamp(11px, 1.8vw, 14px); color: var(--text); margin-top:4px; line-height:1.4;
-               white-space: normal; word-break: break-word; overflow-wrap: break-word; }
-    .arc-wx-r { text-align: right; }
-    .wx-spin-sm { display:inline-block; width:12px; height:12px;
-                  border:2px solid var(--border); border-top-color:var(--gold);
-                  border-radius:50%; animation:spin .8s linear infinite; }
-
-    /* ── Flight number: top centre (top=2%) ── */
-    .arc-flt-pos {
-      top: 2%;
-      font-size: clamp(11px, 1.8vw, 15px); font-weight: 900; color: var(--gold);
-      letter-spacing: 3px; text-transform: uppercase;
-      text-shadow: 0 0 18px rgba(196,154,60,.45);
-    }
-
-    /* ── FL label: top=12% (cruise line at 22.5% of container) ── */
-    .arc-fl-pos {
-      top: 12%;
-      font-family: 'JetBrains Mono','SF Mono',monospace;
-      font-size: clamp(13px, 2.2vw, 17px); font-weight: 700; letter-spacing: 1px;
-      color: rgba(184,193,236,0.95);
-    }
-    .arc-fl-temp {
-      font-size: clamp(11px, 1.8vw, 14px); font-weight: 600;
-      color: rgba(184,193,236,0.65); letter-spacing: 0.5px;
-    }
-
-    /* ── ETE box: top=30% (top-anchored below cruise line at 22.5%) ── */
-    /* Bottom of pill stays well above S-curve walls (~118px on 170px card) */
-    .arc-ete-pos {
-      top: 30%;
-      transform: translateX(-50%);
-      width: 52%;
-    }
-    .arc-ete-pos .arc-ete {
-      font-family: 'JetBrains Mono','SF Mono',monospace;
-      font-size: clamp(16px, 3.5vw, 26px); font-weight: 800; line-height: 1.1;
-      color: var(--text);
-    }
-    .arc-ete-pos .arc-ete-sub {
-      font-size: clamp(9px, 1.4vw, 13px); color: var(--text2); font-weight: 600; margin-top: 2px;
-    }
-    .arc-ete-pos .arc-ete-sub strong { color: var(--text); font-weight: 800; }
-
-    /* ── Gate rows: bottom-anchored (below ground line at 74%) ── */
-    .arc-gate-l, .arc-gate-r {
-      position: absolute;
-      bottom: 4%;
-      display: flex; align-items: center; gap: 3px; flex-wrap: wrap;
-      z-index: 2;
-    }
-    .arc-gate-l { left: 2%; }
-    .arc-gate-r { right: 2%; justify-content: flex-end; }
-    .arc-glbl   { font-size: 10px; font-weight: 700; color: var(--text2);
-                  text-transform: uppercase; letter-spacing: .06em; }
-    .arc-gi     { width: 50px !important; height: 24px !important;
-                  padding: 2px 5px !important; font-size: 13px !important;
-                  text-align: center; font-weight: 700; }
-    .arc-term-chip { font-family:'JetBrains Mono','SF Mono',monospace;
-                     font-size:11px; color:var(--text2); font-weight:700;
-                     background:rgba(148,163,184,.15); border-radius:4px; padding:1px 5px; }
-
-    /* ── Weather Widget ── */
-    /* display:block + width:100% ensures it fills the side panel on ALL screen sizes.
-       No float — float in narrow absolute-positioned panels is unreliable on mobile. */
-    .wx-widget {
-      display: block;
-      box-sizing: border-box;
-      width: 100%;
-      background: rgba(0,0,0,0.30);
-      border: 0.5px solid rgba(255,255,255,0.12);
-      border-radius: 8px;
-      padding: 5px 7px;
-      margin-top: 5px;
-    }
-    .wx-widget-r {
-      text-align: right;
-      /* No float — use text-align only, block layout handles positioning */
-    }
-    .wx-widget-main {
-      display: flex; align-items: baseline; gap: 4px;
-    }
-    .wx-widget-r .wx-widget-main { flex-direction: row-reverse; }
-    .wx-widget-emoji { font-size: clamp(15px, 2.4vw, 19px); line-height: 1; }
-    .wx-widget-temp  {
-      font-family: 'JetBrains Mono','SF Mono',monospace;
-      font-size: clamp(13px, 2vw, 16px); font-weight: 800; color: var(--text);
-    }
-    .wx-widget-cond  {
-      font-size: clamp(9px, 1.3vw, 11px); color: var(--text2);
-      line-height: 1.3; margin-top: 1px;
-      white-space: normal; word-break: break-word;
-    }
-
-    /* ── WX note textarea ── */
-    .arc-wx-ta {
-      display: block; width: 100%; margin-top: 8px;
-      min-height: 40px; resize: none; overflow: hidden;
-      line-height: 1.6; padding: 8px 10px;
-      font-size: 14px; font-family: inherit;
-    }
-
-    /* ── Stats strip ── */
-    .arc-stats    { display:grid; grid-template-columns:repeat(auto-fit,minmax(80px,1fr));
-                    gap:0; border-top:1px solid var(--border); margin-top:10px; padding-top:8px; }
-    .arc-stat     { text-align:center; padding:4px 6px; }
-    .arc-stat-lbl { font-size:11px; color:var(--text2); text-transform:uppercase;
-                    letter-spacing:.05em; margin-bottom:2px; }
-    .arc-stat-val  { font-family:'JetBrains Mono','SF Mono',monospace;
-                     font-size:14px; font-weight:700; color:var(--text); }
-    .arc-stat-val2 { font-family:'JetBrains Mono','SF Mono',monospace;
-                     font-size:11px; font-weight:600; color:var(--text3); margin-top:1px; }
-    .arc-stat-neg  { color:var(--red) !important; }
-    .arc-stat-pos  { color:var(--green) !important; }
-
-    /* ── Crew form ── */
-    .brief-lbl   { font-size:12px; color:var(--text2); text-transform:uppercase;
-                   letter-spacing:.06em; margin-bottom:4px; font-weight:700; }
-    .btn-copy-sm { background:rgba(196,154,60,.12); border:1px solid rgba(196,154,60,.25);
-                   color:var(--gold); border-radius:8px; cursor:pointer;
-                   font-size:14px; font-weight:700; padding:6px 14px;
-                   white-space:nowrap; flex-shrink:0; font-family:inherit; }
-    .btn-copy-sm:active { opacity:.7; }
-
-    /* ── Gate Info entry point ── */
-    .brief-gate-entry {
-      display:flex; align-items:center; gap:8px; width:100%;
-      min-height:44px; margin-bottom:10px; padding:10px 14px;
-      background:var(--card); border:1px solid var(--border); border-radius:12px;
-      color:var(--text); font-size:14px; font-weight:600; font-family:inherit;
-      cursor:pointer; text-align:left;
-    }
-    .brief-gate-entry:active { opacity:.75; }
-  `;
-  document.head.appendChild(s);
 }

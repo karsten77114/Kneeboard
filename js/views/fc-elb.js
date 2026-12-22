@@ -1,7 +1,7 @@
 import store from '../store.js';
 import { elbWarningHtml, normalizeReg } from '../utils.js';
-import storage from '../services/storage.js';
-import { elbQuery, getMELFull, getNTCFull, getFlightDetails, calcExpireDays, preloadElbForFlight } from '../services/api.js';
+import { esc, defectText, defectBadge, defectListHtml, expireChip, phaseText } from '../elb-format.js';
+import { preloadElbForFlight } from '../services/api.js';
 
 export function mount(container) {
   _render(container);
@@ -28,12 +28,12 @@ function _render(container) {
       <div class="card">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <input class="input input-upper" id="elb-reg" placeholder="機號 B-XXXXX" style="width:150px"
-                 value="${reg}" maxlength="8">
+                 value="${esc(reg)}" maxlength="8">
           <button class="btn btn-primary btn-sm" id="btn-elb-query">查詢 MEL</button>
         </div>
       </div>
 
-      <div id="elb-loading" class="hidden" style="display:none;align-items:center;gap:10px;padding:20px 0;color:var(--text2);font-size:13px">
+      <div id="elb-loading" style="display:none;align-items:center;gap:10px;padding:20px 0;color:var(--text2);font-size:13px">
         <div class="spinner" style="width:20px;height:20px;border-width:2px"></div>
         <span id="elb-loading-msg">查詢中…</span>
       </div>
@@ -50,13 +50,13 @@ function _render(container) {
               <div style="font-size:12px;color:var(--text2);margin-top:2px" id="elb-ac-type">—</div>
             </div>
             <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
-              <div id="elb-mel-badge" style="display:inline-block;padding:4px 12px;border-radius:20px;font-size:12px;font-weight:700">—</div>
-              <div id="elb-inflight" class="hidden" style="font-size:11px;padding:3px 8px;border-radius:12px;background:rgba(34,197,94,.2);color:var(--green);font-weight:700">✈ 飛行中</div>
+              <div id="elb-mel-badge" class="elb-badge">—</div>
+              <div id="elb-inflight" class="hidden" style="font-size:12px;padding:3px 8px;border-radius:12px;background:rgba(34,197,94,.2);color:var(--green);font-weight:700"></div>
             </div>
           </div>
 
           <div id="elb-warnings"></div>
-          <div class="section-title" style="margin-top:4px">MEL 暫緩故障</div>
+          <div class="section-title" style="margin-top:4px">MEL／CDL 暫緩故障</div>
           <div id="elb-mel-list">
             <div style="color:var(--text3);font-size:13px;padding:12px 0;text-align:center">載入中…</div>
           </div>
@@ -129,59 +129,19 @@ function _renderData(d) {
   document.getElementById('elb-ac-reg').textContent  = d.reg;
   document.getElementById('elb-ac-type').textContent = `${d.fleetType || 'STARLUX'} · STARLUX`;
   // 飛行中是即時狀態，快取資料不顯示
-  document.getElementById('elb-inflight').classList.toggle('hidden', !d.inFlight || d._source === 'cache');
+  const phase = d._source === 'cache' ? '' : phaseText(d.current), pEl = document.getElementById('elb-inflight');
+  pEl.classList.toggle('hidden', !phase);
+  pEl.textContent = phase;
   document.getElementById('elb-warnings').innerHTML = elbWarningHtml(d);
-  _renderMEL(d.mel || [], d.missingMel);
+  const b = defectBadge(d), badge = document.getElementById('elb-mel-badge');
+  badge.className = `elb-badge elb-badge-${b.level}`;
+  badge.textContent = b.text;
+  document.getElementById('elb-mel-list').innerHTML = defectListHtml(d);
   _renderNTC(d.ntc || [], d.missingNtc);
-  _renderFlights(d.flights || []);
+  _renderFlights(d.flights || [], d.missingFlights);
 }
 
 // ── Render ─────────────────────────────────────────────────────────
-
-function _renderMEL(logs, missing = 0) {
-  const el    = document.getElementById('elb-mel-list');
-  const badge = document.getElementById('elb-mel-badge');
-  if (!el) return;
-
-  if (!logs.length && missing) {
-    el.innerHTML = '<div style="color:#f59e0b;font-size:13px;padding:12px 0;text-align:center">⚠ 暫緩故障讀取失敗，請重新查詢</div>';
-    badge.style.cssText = 'background:rgba(245,158,11,.2);color:var(--accent)';
-    badge.textContent = '? MEL';
-    return;
-  }
-
-  if (!logs.length) {
-    el.innerHTML = '<div style="color:var(--green);font-size:13px;padding:12px 0;text-align:center">✓ 無暫緩故障</div>';
-    badge.style.cssText = 'background:rgba(34,197,94,.2);color:var(--green)';
-    badge.textContent = '0 MEL';
-    return;
-  }
-
-  badge.style.cssText = 'background:rgba(245,158,11,.2);color:var(--accent)';
-  badge.textContent = missing ? `${logs.length}+ MEL` : `${logs.length} MEL`;
-
-  const sorted = [...logs].sort((a, b) => (a._expireDays ?? Infinity) - (b._expireDays ?? Infinity));
-
-  el.innerHTML = sorted.map(m => {
-    const desc   = m.faultDescription || m.defectDescription || '（無描述）';
-    const cat    = m._category || '';
-    const days   = m._expireDays;
-    const expCls = days != null ? (days <= 7 ? 'urgent' : days <= 30 ? 'warn' : 'ok') : '';
-    const expHtml = days != null
-      ? `<span style="font-size:11px;padding:1px 7px;border-radius:10px;${_expStyle(expCls)}">到期 ${days} 天</span>` : '';
-    const catHtml = cat
-      ? `<span style="font-size:11px;font-weight:700;padding:1px 7px;border-radius:10px;${_catStyle(cat)}">Cat ${cat}</span>` : '';
-    return `
-      <div style="padding:10px 0;border-bottom:1px solid var(--border)">
-        ${m._melCode ? `<div style="font-size:13px;font-weight:700;color:var(--accent);margin-bottom:3px">MEL ${m._melCode}</div>` : ''}
-        <div style="font-size:13px;color:var(--text)">${desc}</div>
-        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:4px">
-          ${m.deferralRefNum ? `<span style="font-size:11px;color:var(--text3)">REF ${m.deferralRefNum}</span>` : ''}
-          ${catHtml}${expHtml}
-        </div>
-      </div>`;
-  }).join('');
-}
 
 function _renderNTC(ntcs, missing = 0) {
   const el = document.getElementById('elb-ntc-list');
@@ -190,72 +150,38 @@ function _renderNTC(ntcs, missing = 0) {
     el.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:8px 0;text-align:center">' + (missing ? '⚠ 讀取失敗，請重新查詢' : '無 Notices to Crew') + '</div>';
     return;
   }
-  el.innerHTML = ntcs.map(n => {
-    const expHtml = n._expireDays != null
-      ? `<span style="font-size:11px;padding:2px 8px;border-radius:10px;${_expStyle(n._expireDays <= 3 ? 'urgent' : n._expireDays <= 14 ? 'warn' : 'ok')}">到期 ${n._expireDays} 天</span>` : '';
-    return `
-      <div style="padding:10px 0;border-bottom:1px solid var(--border)">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
-          <span style="font-size:13px;font-weight:700;color:var(--accent)">${n._title}</span>
-          ${expHtml}
-        </div>
-        <div style="font-size:12px;color:var(--text2);white-space:pre-wrap;line-height:1.5">${n._text}</div>
-      </div>`;
-  }).join('');
+  el.innerHTML = ntcs.map(n => `
+      <div class="elb-row">
+        <div class="elb-chips" style="justify-content:space-between;margin:0 0 4px"><span class="elb-code">${esc(n._title)}${n._updated ? `<small>　${esc(n._updated)} 更新</small>` : ''}</span>${expireChip(n, 3, 14)}</div>
+        <div class="elb-main" style="font-size:13px;white-space:pre-wrap">${esc(n._text) || '（ELB 未填寫內容）'}</div>
+      </div>`).join('');
 }
 
-function _renderFlights(flights) {
+function _renderFlights(flights, missing = 0) {
   const el = document.getElementById('elb-history');
   if (!el) return;
   if (!flights.length) {
-    el.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:8px 0;text-align:center">無飛行記錄</div>';
+    el.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:8px 0;text-align:center">' + (missing ? '⚠ 飛行記錄讀取失敗，請重新查詢' : '無飛行記錄') + '</div>';
     return;
   }
-  el.innerHTML = flights.map(f => {
-    const route    = `${f.originStationCode || '???'} → ${f.destinationStationCode || '???'}`;
-    const dep      = _fmtDate(f.oooiOff?.actual || f.oooiOut?.actual || f.actualDepartureTime);
-    const autoland = f._autoland
-      ? '<span style="font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(96,165,250,.2);color:var(--blue)">AUTOLAND</span>' : '';
-    const defects  = f._defects?.length
-      ? `<div style="margin-top:5px;display:flex;flex-direction:column;gap:3px">${f._defects.map(d => {
-          const isCL = d.recordName?.startsWith('CL');
-          return `<div style="font-size:11px;padding:4px 8px;border-radius:0 4px 4px 0;background:rgba(255,255,255,.04);border-left:2px solid ${isCL ? 'rgba(96,165,250,.5)' : 'rgba(251,191,36,.5)'}">
-            <span style="font-weight:700;color:${isCL ? 'var(--blue)' : 'var(--accent)'}">${d.recordName || ''}</span>
-            <span style="color:var(--text);font-weight:600"> ${d.faultDescription}</span>
-            ${d._actionDesc ? `<div style="color:var(--text3);font-size:10.5px;margin-top:1px">▶ ${d._actionDesc}</div>` : ''}
-          </div>`;
-        }).join('')}</div>` : '';
+  el.innerHTML = (missing ? `<div class="elb-more">⚠ 有 ${missing} 個航段讀取失敗，清單不完整</div>` : '') + flights.map(f => {
+    const off = f.oooiOff?.actual || f.oooiOut?.actual || f.actualDepartureTime;
+    const logs = (f._defects || []).map(d => {
+      const { main, sub } = defectText(d), name = d.recordName || '';
+      return `<div class="elb-log elb-log-${esc(name.slice(0, 2))}"><b>${esc(name)}</b>${d.maintLogState === 'DEFERRED' ? '<span class="elb-chip elb-warn">已暫緩</span> ' : ''}${esc(main)}
+        ${sub ? `<div class="elb-sub">${esc(sub)}</div>` : ''}${d._actionDesc ? `<div class="elb-act">▶ ${esc(d._actionDesc)}</div>` : ''}${d._actionMissing ? '<div class="elb-act">⚠ 維修處置讀取失敗</div>' : ''}</div>`;
+    }).join('');
+    const notes = [f._routine && `另有 ${f._routine} 項排定維修工作`, f._missing && `⚠ 有 ${f._missing} 筆記錄讀取失敗`].filter(Boolean).join('；');
     return `
       <div style="display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)">
-        <div style="font-size:13px;font-weight:700;color:var(--accent);width:56px;flex-shrink:0">${f.flightNum || '—'}</div>
-        <div style="flex:1">
-          <div style="font-size:14px;color:var(--text);display:flex;align-items:center;gap:6px">${route} ${autoland}</div>
-          <div style="font-size:11px;color:var(--text2)">${dep}</div>
-          ${defects}
+        <div style="font-size:13px;font-weight:700;color:var(--gold-lt);width:56px;flex-shrink:0">${esc(f.flightNum || '—')}</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:14px;color:var(--text);display:flex;align-items:center;gap:6px">${esc(f.originStationCode || '???')} → ${esc(f.destinationStationCode || '???')} ${f._autoland ? '<span class="elb-chip" style="color:var(--blue)">AUTOLAND</span>' : ''}</div>
+          <div style="font-size:12px;color:var(--text2)">${off ? esc(_fmtDate(off)) : '無起飛記錄（可能未飛或重開航段）'}</div>
+          ${logs}${notes ? `<div class="elb-more">${notes}</div>` : ''}
         </div>
       </div>`;
   }).join('');
-}
-
-// ── Style Helpers ──────────────────────────────────────────────────
-
-function _expStyle(cls) {
-  const map = {
-    urgent: 'background:rgba(239,68,68,.2);color:var(--red)',
-    warn:   'background:rgba(245,158,11,.2);color:var(--accent)',
-    ok:     'background:rgba(148,163,184,.15);color:var(--text2)',
-  };
-  return map[cls] || map.ok;
-}
-
-function _catStyle(cat) {
-  const map = {
-    A: 'background:rgba(239,68,68,.3);color:var(--red)',
-    B: 'background:rgba(245,158,11,.3);color:var(--accent)',
-    C: 'background:rgba(250,204,21,.3);color:#fbbf24',
-    D: 'background:rgba(148,163,184,.2);color:var(--text2)',
-  };
-  return map[cat] || map.D;
 }
 
 function _setLoading(on, msg = '') {

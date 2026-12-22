@@ -2,6 +2,7 @@
 // 台灣機場：TDX 運輸資料流通服務（即時）
 // 全球機場：AeroDataBox via RapidAPI
 import { fetchGate } from '../services/api.js';
+import { icon } from '../icons.js';
 import store from '../store.js';
 import { localDepDate } from '../utils.js';
 
@@ -47,7 +48,7 @@ export function mount(container) {
 
         <!-- Row 2: Date selector (起飛日) -->
         <div style="display:flex;gap:6px;align-items:center">
-          <span style="color:var(--text3);font-size:11px;white-space:nowrap">起飛日</span>
+          <span style="color:var(--text3);font-size:12px;white-space:nowrap">起飛日</span>
           ${dates.map(({ label, date }) => `
             <button class="gate-date-btn" data-date="${date}" data-label="${label}"
               style="flex:1;height:44px;border-radius:8px;border:1px solid var(--border);
@@ -55,16 +56,16 @@ export function mount(container) {
                      color:${date === selected ? '#000' : 'var(--text2)'};
                      font-size:12px;font-weight:600;cursor:pointer">
               ${label}
-              <div style="font-size:9px;opacity:.7;font-family:var(--font-mono)">${date.slice(5)}</div>
+              <div style="font-size:11px;opacity:.7;font-family:var(--font-mono)">${date.slice(5)}</div>
             </button>`).join('')}
           <span id="gate-date-display"
-            style="font-family:var(--font-mono);font-size:11px;color:var(--text3);
+            style="font-family:var(--font-mono);font-size:12px;color:var(--text3);
                    white-space:nowrap;min-width:60px;text-align:right">
             ${selected}
           </span>
         </div>
 
-        <div style="margin-top:8px;color:var(--text3);font-size:11px;line-height:1.5">
+        <div style="margin-top:8px;color:var(--text3);font-size:12px;line-height:1.5">
           輸入班號 · 自動查起訖點 · 台灣 TDX 即時 · 全球 AeroDataBox
         </div>
       </div>
@@ -141,7 +142,7 @@ function _renderCard(data) {
     return `
       <div style="padding:16px;background:var(--surface);border:1px solid var(--border);
                   border-radius:12px;text-align:center">
-        <div style="font-size:22px;margin-bottom:8px">🔍</div>
+        <div style="font-size:22px;margin-bottom:8px">${icon('search', 16)}</div>
         <div style="color:var(--text);font-size:14px;font-weight:700">查無 ${data.fno}</div>
         <div style="color:var(--text3);font-size:12px;margin-top:4px">
           ${data.flightDate || ''} 查無此班號<br>
@@ -161,16 +162,16 @@ function _renderCard(data) {
                      color:var(--text);letter-spacing:.04em">${data.fno}</span>
         ${dep?.airport && arr?.airport ? `
           <span style="color:var(--text3);font-size:13px">${dep.airport} → ${arr.airport}</span>` : ''}
-        <span style="margin-left:auto;color:var(--text3);font-size:10px">
+        <span style="margin-left:auto;color:var(--text3);font-size:11px">
           ${new Date(data.fetchedAt).toLocaleTimeString('zh-TW', {hour:'2-digit',minute:'2-digit'})}
         </span>
       </div>
 
       ${data.aircraft ? `
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;padding:0 2px">
-        <span style="color:var(--text3);font-size:12px">✈️</span>
+        <span style="color:var(--text3);font-size:12px">${icon('plane', 16)}</span>
         <span style="font-family:var(--font-mono);font-size:13px;color:var(--text2);font-weight:600">${data.aircraft}</span>
-        ${data.acType ? `<span style="color:var(--text3);font-size:11px">${data.acType}</span>` : ''}
+        ${data.acType ? `<span style="color:var(--text3);font-size:12px">${data.acType}</span>` : ''}
       </div>` : ''}
 
       <!-- Aircraft live status (filled async by _fetchAircraftLive) -->
@@ -178,7 +179,7 @@ function _renderCard(data) {
       <div id="gate-ac-status" style="margin-bottom:10px">
         <div class="card" style="padding:10px 14px;display:flex;align-items:center;gap:8px">
           <span style="font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--text2)">${data.aircraft || '—'}</span>
-          ${data.acType ? `<span style="color:var(--text3);font-size:11px">${data.acType}</span>` : ''}
+          ${data.acType ? `<span style="color:var(--text3);font-size:12px">${data.acType}</span>` : ''}
           <div class="wx-spin-sm" style="margin-left:auto"></div>
         </div>
       </div>` : ''}
@@ -196,8 +197,8 @@ function _depCard(dep) {
   return `
     <div class="card" style="border-left:3px solid var(--accent)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <span style="color:var(--accent);font-size:11px;font-weight:700;letter-spacing:.1em">↑ DEP</span>
-        <span style="font-size:10px;color:${srcColor};font-weight:700;
+        <span style="color:var(--accent);font-size:12px;font-weight:700;letter-spacing:.1em">↑ DEP</span>
+        <span style="font-size:11px;color:${srcColor};font-weight:700;
                      border:1px solid ${srcColor}33;border-radius:4px;padding:1px 5px">${dep.source}</span>
       </div>
       ${_opRow('Terminal',  dep.terminal)}
@@ -214,13 +215,13 @@ function _arrCard(arr) {
   const srcColor = arr.source === 'TDX' ? 'var(--green)' : 'var(--blue)';
   // gateVia: gate inferred from return flight (e.g. "JX871")
   const gateLabel = arr.gate
-    ? (arr.gateVia ? `${arr.gate} <span style="font-size:10px;color:var(--text3);font-weight:400">↩ ${arr.gateVia}</span>` : arr.gate)
+    ? (arr.gateVia ? `${arr.gate} <span style="font-size:11px;color:var(--text3);font-weight:400">↩ ${arr.gateVia}</span>` : arr.gate)
     : null;
   return `
     <div class="card" style="border-left:3px solid var(--blue)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <span style="color:var(--blue);font-size:11px;font-weight:700;letter-spacing:.1em">↓ ARR</span>
-        <span style="font-size:10px;color:${srcColor};font-weight:700;
+        <span style="color:var(--blue);font-size:12px;font-weight:700;letter-spacing:.1em">↓ ARR</span>
+        <span style="font-size:11px;color:${srcColor};font-weight:700;
                      border:1px solid ${srcColor}33;border-radius:4px;padding:1px 5px">${arr.source}</span>
       </div>
       ${_opRow('Terminal', arr.terminal)}
@@ -240,7 +241,7 @@ function _opRow(label, val) {
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;
                 padding:5px 0;border-bottom:1px solid var(--border)">
-      <span style="color:var(--text3);font-size:11px;font-weight:500">${label}</span>
+      <span style="color:var(--text3);font-size:12px;font-weight:500">${label}</span>
       <span style="color:var(--text);font-family:var(--font-mono);font-size:15px;font-weight:700">${val}</span>
     </div>`;
 }
@@ -250,7 +251,7 @@ function _opRowHtml(label, valHtml) {
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;
                 padding:5px 0;border-bottom:1px solid var(--border)">
-      <span style="color:var(--text3);font-size:11px;font-weight:500">${label}</span>
+      <span style="color:var(--text3);font-size:12px;font-weight:500">${label}</span>
       <span style="color:var(--text);font-family:var(--font-mono);font-size:15px;font-weight:700">${valHtml}</span>
     </div>`;
 }
@@ -268,7 +269,7 @@ function _statusBadge(status) {
   else if (/CANCEL|取消/.test(s))        { label = 'CANCEL';   color = 'var(--red)';   }
   else if (/SCHED|預計/.test(s))         { label = 'SCHED';    color = 'var(--blue)';  }
   else { label = s.replace(/[一-鿿]/g, '').trim() || s; color = 'var(--blue)'; }
-  return `<span style="color:${color};font-size:11px;font-weight:700;letter-spacing:.06em">${label}</span>`;
+  return `<span style="color:${color};font-size:12px;font-weight:700;letter-spacing:.06em">${label}</span>`;
 }
 
 function _fmtTime(iso) {
@@ -340,13 +341,13 @@ async function _fetchAircraftLive(data, fno) {
 
 function _acStatusCard(reg, acType, live) {
   const typeChip = acType
-    ? `<span style="color:var(--text3);font-size:11px">${acType}</span>` : '';
+    ? `<span style="color:var(--text3);font-size:12px">${acType}</span>` : '';
 
   if (!live) {
     // Loading failed or no hex — show just registration
     return `
       <div class="card" style="padding:10px 14px;display:flex;align-items:center;gap:8px">
-        <span style="font-size:14px">🛩</span>
+        <span style="font-size:14px">${icon('plane', 16)}</span>
         <span style="font-family:var(--font-mono);font-size:13px;font-weight:700">${reg}</span>
         ${typeChip}
       </div>`;
@@ -356,7 +357,7 @@ function _acStatusCard(reg, acType, live) {
     const note = live.noSignal ? '（訊號中斷，可能在地面）' : '在地面';
     return `
       <div class="card" style="padding:10px 14px;display:flex;align-items:center;gap:8px">
-        <span style="font-size:14px">🛬</span>
+        <span style="font-size:14px">${icon('land', 16)}</span>
         <span style="font-family:var(--font-mono);font-size:13px;font-weight:700">${reg}</span>
         ${typeChip}
         <span style="margin-left:auto;color:var(--green);font-size:12px;font-weight:700">${note}</span>
@@ -379,11 +380,11 @@ function _acStatusCard(reg, acType, live) {
   return `
     <div class="card" style="padding:10px 14px;border-left:3px solid var(--gold)">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <span style="font-size:14px">✈️</span>
+        <span style="font-size:14px">${icon('plane', 16)}</span>
         <span style="font-family:var(--font-mono);font-size:13px;font-weight:700">${reg}</span>
         ${typeChip}
         ${callChip}
-        <span style="margin-left:auto;color:var(--gold);font-size:11px;font-weight:700">AIRBORNE</span>
+        <span style="margin-left:auto;color:var(--gold);font-size:12px;font-weight:700">AIRBORNE</span>
       </div>
       ${(flStr || ktStr) ? `
       <div style="font-family:var(--font-mono);font-size:12px;color:var(--text2);margin-top:6px">

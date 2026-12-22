@@ -1,7 +1,7 @@
 // Shared utility functions
 
 // 應用程式版本號（升版時同步更新 sw.js 的 CACHE）
-export const APP_VERSION = 'v79';
+export const APP_VERSION = 'v80';
 
 // IATA → ICAO mapping (covers Star Lux network + common alternates)
 const _IATA2ICAO = {
@@ -52,6 +52,16 @@ export function toIATA(code) {
   if (/^[A-Z]{3}$/.test(u)) return u;  // already IATA
   return _ICAO2IATA[u] || u;
 }
+
+// 夜間降亮：整頁再壓暗並改用暖色文字（樣式在 css/base.css 的 html.night）
+export const nightMode = () => { try { return localStorage.getItem('kb_night') === '1'; } catch { return false; } };
+export function setNightMode(on) {
+  try { on ? localStorage.setItem('kb_night', '1') : localStorage.removeItem('kb_night'); } catch { /* 無法儲存時只套用本次 */ }
+  document.documentElement.classList.toggle('night', on);
+}
+
+// 油量 kg → 公噸，無條件進位到 0.1（FMS 只能輸入 t，寧可多不可少）
+export const fuelTon = kg => (Math.ceil(Math.round(kg) / 100) / 10).toFixed(1);
 
 export function todayStr() {
   return new Date().toISOString().slice(0, 10); // UTC date
@@ -122,9 +132,9 @@ export function elbWarnings(elb, now = Date.now()) {
     const t = new Date(elb._fetchedAt).toISOString();
     out.push(`離線快取 · ${t.slice(5, 10).replace('-', '/')} ${t.slice(11, 16)}Z 取得（${ageLabel((now - elb._fetchedAt) / 60000)} 前），請以 ELB 為準`);
   }
-  if (elb.missingMel) out.push(`有 ${elb.missingMel} 項暫緩故障讀取失敗，清單不完整，請重新查詢`);
+  if (elb.missingMel) out.push(`有 ${elb.missingMel} 項故障讀取失敗，清單不完整，請重新查詢`);
   if (elb.missingNtc) out.push(`有 ${elb.missingNtc} 則 Notice to Crew 讀取失敗，請重新查詢`);
-  if ((elb.mel || []).some(m => m._incomplete)) out.push('部分故障的分類或到期日讀取失敗，請重新查詢');
+  if ([...(elb.mel || []), ...(elb.open || [])].some(m => m._incomplete)) out.push('部分故障的分類或到期日讀取失敗，請重新查詢');
   return out;
 }
 

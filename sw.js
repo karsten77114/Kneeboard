@@ -1,9 +1,10 @@
-const CACHE = 'kneeboard-v79'; // 升版時同步更新 js/utils.js 的 APP_VERSION
+const CACHE = 'kneeboard-v80'; // 升版時同步更新 js/utils.js 的 APP_VERSION
 const PRECACHE = [
   './',
   './index.html',
   './css/base.css',
   './css/layout.css',
+  './css/flight.css',
   // Self-hosted vendor（離線關鍵）— Leaflet + Plus Jakarta Sans
   './assets/vendor/leaflet/leaflet.js',
   './assets/vendor/leaflet/leaflet.css',
@@ -16,6 +17,12 @@ const PRECACHE = [
   './js/app.js',
   './js/store.js',
   './js/utils.js',
+  './js/icons.js',
+  './js/elb-format.js',
+  './js/cabin-text.js',
+  './js/taf.js',
+  './js/hot.js',
+  './js/hot-data.js',
   './js/notam-parse.js',
   './js/notam-digest.js',
   './js/notam-time.js',
@@ -33,6 +40,8 @@ const PRECACHE = [
   './js/views/fc-gate.js',
   './js/views/roster.js',
   './js/views/pa.js',
+  './js/views/taf-line.js',
+  './js/views/hot.js',
   './js/views/tools.js',
   './js/views/settings.js',
   './css/settings.css',

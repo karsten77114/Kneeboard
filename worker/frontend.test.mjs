@@ -245,7 +245,7 @@ test('MEL 讀取失敗要警示，且不可覆蓋完整快取', async () => {
   globalThis.fetch = elbServer(['getMaintLog']);
   await api.preloadElbForFlight('B-58201');
   assert.deepEqual([store.elbData.mel.length, store.elbData.missingMel], [0, 1]);
-  assert.match(utils.elbWarnings(store.elbData)[0], /1 項暫緩故障讀取失敗/);
+  assert.match(utils.elbWarnings(store.elbData)[0], /1 項故障讀取失敗/);
 
   globalThis.fetch = elbServer(['getMaintAction']);
   await api.preloadElbForFlight('B-58201');
@@ -306,4 +306,102 @@ test('通行碼：前端與真實 Worker 串接，錯的不存、對的才放行
   await access.saveAccessKey(' test-passcode-123 ');
   assert.equal(access.hasAccessKey(), true);
   assert.notEqual((await lists()).data?.error, 'passcode_required');   // 已通過，改由端點本身檢查參數
+});
+
+// ── 連線燈號 ─────────────────────────────────────────────────────
+
+test('燈號：有 token 不算已連線，依驗證結果顯示原因', async () => {
+  const run = async reply => {
+    store.setAuth('lido', { token: null, status: 'idle' }); store.setAuth('elb', { token: null, status: 'idle' });
+    globalThis.fetch = async () => reply();
+    const p = api.restoreSessions();
+    const during = store.auth.lido.status;
+    await p;
+    return [during, store.auth.lido.status, store.auth.elb.status];
+  };
+  assert.deepEqual(await run(() => json({ error: 'offline' }, 503)), ['connecting', 'offline', 'offline']);
+  assert.deepEqual(await run(() => json({ error: 'passcode_required' }, 401)), ['connecting', 'passcode', 'passcode']);
+  assert.equal((await run(() => json({ error: 'x' }, 500)))[1], 'error');
+});
+
+test('Block Fuel：kg 轉公噸無條件進位到 0.1', () => {
+  assert.deepEqual([33631, 33600, 33601, 34131, 0].map(utils.fuelTon), ['33.7', '33.6', '33.7', '34.2', '0.0']);
+});
+
+// ── ELB 內容正確性（結構取自實際回應）───────────────────────────
+
+const fmt = await import('../js/elb-format.js');
+
+async function loadElb(answers) {
+  globalThis.fetch = async (u, init) => {
+    const { func, content } = JSON.parse(init.body);
+    const a = answers[content.id] ?? answers[func];
+    return a ? json({ ok: true, data: a }) : json({ error: 'ELB 查詢失敗' }, 502);
+  };
+  await api.preloadElbForFlight('B-58553');
+  return store.elbData;
+}
+
+test('ELB：故障寫實際內容與分類、CDL 標 CDL、到期由簽放起算、限制與次數額度要帶出', async () => {
+  const now = Date.now(), day = 86400000, sign = new Date(now - 2 * day);
+  const d = await loadElb({
+    'B-58553': { aircraftIdentifier: 'B-58553', deferredDefects: ['a', 'b'], openDefects: ['c'] },
+    a: { id: 'a', ataNum: '5756', comments: 'FLAP SEAL <BROKEN>', faultDescription: 'Outboard Flap', originDateTime: new Date(now - 9 * day).toISOString(), latestDeferringMaintActionId: 'ma' },
+    ma: { signatureDate: sign.toISOString(), actionAuthorityRef: [{ documentNumber: '99-99', typeOfReference: 'ACTION', typeOfDocumentOther: 'CDL' }, { documentNumber: '27-19', typeOfReference: 'CDL', typeOfDocumentOther: 'CDL' }],
+      maintActionDeferral: { deferralCategoryOther: 'D', restrictionLevelIds: [1], expiration: [{ relativeTime: { days: 10 } }] } },
+    b: { id: 'b', comments: 'LIGHTNING STRIKE RIGHT HAND SIDE', faultDescription: 'LIGHTNING STRIKE', latestDeferringMaintActionId: 'mb' },
+    mb: { signatureDate: '2026-11-17T08:15:00Z', actionAuthorityRef: [{ documentNumber: 'AMM 05-51', typeOfReference: 'O' }], maintActionDeferral: { deferralCategoryOther: 'O', expiration: [{ quantity: 200, unitName: 'FC' }] } },
+    c: { id: 'c', comments: 'NEW DEFECT' },
+  });
+  assert.equal(d.mel[0]._expireDays, 8);
+  const h = fmt.defectListHtml(d);
+  for (const t of ['CDL 27-19', 'FLAP SEAL &lt;BROKEN&gt;', 'Outboard Flap', '有使用限制', '到期 8 天', '限 200 FC 內（11/17 起算）', 'OTH AMM 05-51', 'NEW DEFECT', '未處理故障']) assert.ok(h.includes(t), t);
+  assert.equal(fmt.defectBadge(d).text, '1 未處理 · 1 CDL · 1 OTH');
+});
+
+test('ELB：NTC 更新後顯示最新版內容與到期日，不是最初版', async () => {
+  const today = new Date().toISOString().slice(0, 10) + 'T00:00:00Z';
+  const d = await loadElb({ 'B-58553': { aircraftIdentifier: 'B-58553', notesToCrew: ['n'] },
+    n: { recordName: 'NTC043', ntcActions: [
+      { comments: '舊', originDateTime: '2026-12-15T00:00:00Z', expiration: [{ date: '2026-12-01T00:00:00Z' }] },
+      { comments: '新', originDateTime: '2026-12-21T00:25:43Z', expiration: [{ date: today }] }] } });
+  assert.deepEqual([d.ntc[0]._text, d.ntc[0]._expireDays, d.ntc[0]._updated], ['新', 0, '12/21']);
+  assert.match(fmt.expireText(0, Date.parse(today)), /今天到期/);
+  assert.equal(fmt.expireText(-1), '已過期');
+});
+
+test('ELB：近期航班要列出維修發現的故障與實際內容，排定工作計數，讀不到要提示', async () => {
+  const d = await loadElb({ 'B-58553': { aircraftIdentifier: 'B-58553', closedFlights: ['f1', 'f2', 'f3'] },
+    f1: { flightNum: 'JX1', oooiOff: { actual: '2026-12-20T00:00:00Z' }, maintLogIds: ['l1', 'l2', 'l3', 'l4', 'zz'] },
+    f2: { flightNum: 'JX2' }, f3: { flightNum: 'JX3', oooiOff: { actual: '2026-12-18T00:00:00Z' } },
+    l1: { recordName: 'ML0272', faultDescription: 'NAV GNSS 2', comments: 'DISPATCHED IAW MEL' },
+    l2: { recordName: 'ML0276', faultDescription: 'AED', comments: 'REQUEST PERFORM TASK CARD' },
+    l3: { recordName: 'FL0971', faultDescription: 'ITEM NOT FOUND IN FAULT TREE', comments: 'FMS2 NAV PRIMARY LOST' },
+    l4: { recordName: 'FL0970', faultDescription: 'NIL TECHNICAL DEFECT' } });
+  assert.deepEqual(d.flights.map(f => f.flightNum), ['JX1', 'JX2', 'JX3']);   // 無時間的航段留在原位
+  const f = d.flights[0];
+  assert.deepEqual([f._defects.map(x => x.recordName), f._routine, f._missing], [['ML0272', 'FL0971'], 1, 1]);
+  assert.deepEqual(fmt.defectText(f._defects[1]), { main: 'FMS2 NAV PRIMARY LOST', sub: '' });
+});
+
+test('ELB：航班紀錄已開啟但未推出不可顯示飛行中', () => {
+  const f = { flightNum: 'JX102', originStationCode: 'PRG', destinationStationCode: 'TPE', oooiOut: { latestEstimated: '2026-12-22T09:25:00Z' } };
+  assert.equal(fmt.phaseText(api.flightPhase(f)), '地面 · JX102 PRG→TPE 尚未推出');
+  f.oooiOut.actual = '2026-12-22T09:40:00Z';
+  assert.match(fmt.phaseText(api.flightPhase(f)), /^已推出 .*OUT 09:40Z/);
+  f.oooiOff = { actual: '2026-12-22T09:58:00Z' };
+  assert.match(fmt.phaseText(api.flightPhase(f)), /^飛行中 .*OFF 09:58Z/);
+});
+
+test('ELB：航段、處置或進行中航班讀取失敗要看得出來，且不可覆蓋完整快取', async () => {
+  idb.elb.set('B-58553', { data: { mel: [] }, savedAt: 1 });
+  const base = { aircraftIdentifier: 'B-58553', closedFlights: ['f1'] };
+  const f1 = { flightNum: 'JX1', maintLogIds: ['l1'] }, l1 = { recordName: 'FL1', comments: 'X', latestMaintActionId: 'gone' };
+  let d = await loadElb({ 'B-58553': base, f1, l1 });
+  assert.equal(d.flights[0]._defects[0]._actionMissing, true);
+  d = await loadElb({ 'B-58553': { ...base, closedFlights: ['f1', 'zz'] }, f1: { flightNum: 'JX1' } });
+  assert.equal(d.missingFlights, 1);
+  assert.equal(idb.elb.get('B-58553').savedAt, 1);
+  d = await loadElb({ 'B-58553': { aircraftIdentifier: 'B-58553', activeFlights: ['a1', 'zz'] }, a1: { flightNum: 'JX2' } });
+  assert.equal(fmt.phaseText(d.current), '目前航班讀取失敗');
 });

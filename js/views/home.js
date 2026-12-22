@@ -38,12 +38,12 @@ export function mount(container) {
       <div class="conn-strip" id="conn-strip">
         <div class="conn-item" id="conn-lido">
           <span class="dot dot-grey" id="dot-lido"></span>
-          <span class="conn-lbl">LIDO</span>
+          <span class="conn-lbl">LIDO</span><span class="conn-st" id="status-lido"></span>
           <button class="btn btn-ghost btn-sm hidden conn-retry" id="btn-lido-retry">重連</button>
         </div>
         <div class="conn-item" id="conn-elb">
           <span class="dot dot-grey" id="dot-elb"></span>
-          <span class="conn-lbl">ELB</span>
+          <span class="conn-lbl">ELB</span><span class="conn-st" id="status-elb"></span>
           <button class="btn btn-ghost btn-sm hidden conn-retry" id="btn-elb-retry">重連</button>
         </div>
       </div>
@@ -112,7 +112,7 @@ function _renderTodayFlight(container) {
     return;
   }
 
-  mount.innerHTML = `<div class="tf-empty">今日無班表 — 在上方輸入班號查詢</div>`;
+  mount.innerHTML = `<div class="tf-empty">今日無班表，請在上方輸入班號查詢</div>`;
 }
 
 function _flightCardHtml(f) {
@@ -141,7 +141,7 @@ function _flightCardHtml(f) {
         ${timeCol('STA', sta)}
         ${f.reg ? `<div class="tf-tcol"><span class="tf-tlbl">A/C</span><span class="tf-tmain">${f.reg}</span></div>` : ''}
       </div>
-      <button class="btn btn-primary tf-open" id="tf-open-briefing">Open Briefing ✈</button>
+      <button class="btn btn-primary tf-open" id="tf-open-briefing">開啟 Briefing</button>
     </div>`;
 }
 
@@ -170,7 +170,7 @@ function _pairingCardHtml(p) {
       </div>
       <div class="tf-legs">${legs}</div>
       <button class="btn btn-primary tf-open" id="tf-load-flight"
-              data-fn="${fn}" data-date="${p.date}">載入 JX${fn} ✈</button>
+              data-fn="${fn}" data-date="${p.date}">載入 JX${fn}</button>
     </div>`;
 }
 
@@ -192,11 +192,13 @@ function _updateDot(system) {
     ok:         { cls: 'dot-green',  label: '已連線' },
     connecting: { cls: 'dot-yellow', label: '連線中…' },
     error:      { cls: 'dot-red',    label: '連線失敗' },
+    passcode:   { cls: 'dot-yellow', label: '需要通行碼' },
+    offline:    { cls: 'dot-grey',   label: '離線' },
     idle:       { cls: 'dot-grey',   label: '未連線' },
   };
   const m = map[status] || map.idle;
   dot.className = `dot ${m.cls}`;
-  if (txt) txt.textContent = m.label;   // 細條無狀態文字，保留相容
+  if (txt) txt.textContent = m.label;
   // 只有失敗時才顯示重連按鈕
   if (btn) btn.classList.toggle('hidden', status !== 'error');
 }
@@ -223,10 +225,10 @@ async function _autoConnect(system) {
       storage.saveELBToken(token);
       store.setAuth('elb', { token, status: 'ok' });
     }
-    showToast(`✅ ${system.toUpperCase()} 已重新連線`);
+    showToast(`${system.toUpperCase()} 已重新連線`);
   } catch (e) {
-    store.setAuth(system, { status: 'error' });
-    showToast(`❌ ${system.toUpperCase()} 連線失敗：${e.message}`);
+    store.setAuth(system, { status: e.passcode ? 'passcode' : e.offline ? 'offline' : 'error' });
+    showToast(`${system.toUpperCase()} 連線失敗：${e.message}`, true);
   }
 }
 
@@ -295,7 +297,8 @@ function _applyStyles() {
     }
     .conn-item { display: flex; align-items: center; gap: 6px; }
     .conn-lbl  { font-size: 12px; font-weight: 600; letter-spacing: .3px; color: var(--text2); }
-    .conn-retry { font-size: 11px; padding: 0 10px; margin-left: 2px; }
+    .conn-st { font-size: 12px; color: var(--text2); }
+    .conn-retry { font-size: 12px; padding: 0 10px; margin-left: 2px; }
 
     /* ── ① 今日航班卡 ── */
     .tf-card { margin-bottom: 14px; }
@@ -312,12 +315,12 @@ function _applyStyles() {
     }
     .tf-times { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 14px; }
     .tf-tcol  { display: flex; flex-direction: column; gap: 1px; }
-    .tf-tlbl  { font-size: 10px; font-weight: 700; letter-spacing: .6px; color: var(--text3); text-transform: uppercase; }
+    .tf-tlbl  { font-size: 11px; font-weight: 700; letter-spacing: .6px; color: var(--text3); text-transform: uppercase; }
     .tf-tmain {
       font-family: 'JetBrains Mono', 'SF Mono', monospace;
       font-size: 18px; font-weight: 800; color: var(--text);
     }
-    .tf-tsub  { font-family: 'JetBrains Mono', 'SF Mono', monospace; font-size: 11px; color: var(--text3); }
+    .tf-tsub  { font-family: 'JetBrains Mono', 'SF Mono', monospace; font-size: 12px; color: var(--text3); }
     .tf-open  { width: 100%; min-height: 48px; font-size: 15px; font-weight: 700; }
 
     /* pairing 摘要 */
@@ -338,7 +341,7 @@ function _applyStyles() {
     .pirep-group { margin-bottom: 12px; }
     .pirep-group:last-child { margin-bottom: 0; }
     .pirep-cat {
-      font-size: 11px; font-weight: 700; letter-spacing: 0.7px;
+      font-size: 12px; font-weight: 700; letter-spacing: 0.7px;
       color: var(--text3); text-transform: uppercase; margin-bottom: 6px;
     }
     .pirep-item {

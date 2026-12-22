@@ -114,9 +114,9 @@ function _render(container) {
          <span>${f.flightNumber || ''} ${f.dep || ''}→${f.dest || ''}</span>
        </div>`
     : `<div class="label" style="margin-bottom:8px">貼入 NOTAM / AIP 原始文本</div>
-       <textarea id="notam-input" class="input mono" placeholder="A1234/26 NOTAMN&#10;Q) RJJJ/QRDCA/IV/...&#10;B) 2606010000 C) 2606302359&#10;E) AREA ..." style="height:220px;font-size:11px;resize:none;"></textarea>
+       <textarea id="notam-input" class="input mono" placeholder="A1234/26 NOTAMN&#10;Q) RJJJ/QRDCA/IV/...&#10;B) 2606010000 C) 2606302359&#10;E) AREA ..." style="height:220px;font-size:12px;resize:none;"></textarea>
        <div class="grid2" style="margin-top:10px">
-         <button class="btn btn-primary" id="btn-notam-scan">⚡ 座標掃描</button>
+         <button class="btn btn-primary" id="btn-notam-scan">座標掃描</button>
          <button class="btn btn-ghost"   id="btn-notam-clear">清空重置</button>
        </div>`;
 
@@ -141,7 +141,7 @@ function _render(container) {
         display: grid;
         grid-template-columns: 300px 1fr;
         gap: 10px;
-        height: calc(100vh - var(--topbar-h) - var(--tabbar-h));
+        height: calc(100dvh - var(--topbar-h) - var(--searchbar-h) - var(--tabbar-h) - 44px);
         padding: 10px;
         overflow: hidden;
       }
@@ -154,7 +154,7 @@ function _render(container) {
         font-size: 13px; color: var(--text2); font-weight: 600;
       }
       .notam-auto-badge {
-        background: var(--teal); color: #000; font-size: 9px; font-weight: 800;
+        background: #2dd4bf; color: #000; font-size: 11px; font-weight: 800;
         padding: 2px 5px; border-radius: 3px; letter-spacing: 0.05em;
       }
       .notam-count {
@@ -174,8 +174,8 @@ function _render(container) {
       .notam-group-head:hover { background: rgba(255,255,255,0.04); }
       .notam-grp-cb { flex-shrink: 0; accent-color: var(--gold); width: 14px; height: 14px; }
       .notam-group-label { font-size: 12.5px; font-weight: 700; color: var(--text); flex: 1; }
-      .notam-group-count { font-size: 11px; color: var(--text3); font-family: var(--mono); }
-      .notam-chev { font-size: 11px; color: var(--text3); transition: transform 0.15s; transform: rotate(0deg); }
+      .notam-group-count { font-size: 12px; color: var(--text3); font-family: var(--mono); }
+      .notam-chev { font-size: 12px; color: var(--text3); transition: transform 0.15s; transform: rotate(0deg); }
       .notam-chev.open { transform: rotate(90deg); }
       .notam-group-body { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px 6px; }
 
@@ -191,30 +191,30 @@ function _render(container) {
       .notam-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; margin-top: 4px; }
       .notam-item-body { min-width: 0; }
       .notam-item-id { font-size: 12px; font-weight: 700; color: var(--text); font-family: var(--mono); }
-      .notam-item-sub { font-size: 11px; color: var(--text3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .notam-item-sub { font-size: 12px; color: var(--text3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
       .notam-legend {
         position: absolute; top: 40px; right: 10px; z-index: 1000;
         background: rgba(20,18,16,0.88); backdrop-filter: blur(8px);
         padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);
-        font-size: 11px; color: var(--text2); display: flex; flex-direction: column; gap: 5px;
+        font-size: 12px; color: var(--text2); display: flex; flex-direction: column; gap: 5px;
       }
       .notam-leg-item { display: flex; align-items: center; gap: 7px; }
       .notam-leg-dot { width: 9px; height: 9px; border-radius: 50%; }
       .notam-leg-route { width: 18px; height: 2px; background: #2dd4bf; border-radius: 1px; }
 
       /* Leaflet overrides */
-      .leaflet-container { background: #e8e4df; }
-      .notam-page .leaflet-tile-pane { filter: saturate(.45) brightness(1.04); }  /* 底圖淡化，凸顯 NOTAM 與航線 */
-      .leaflet-bar a { background: #fff !important; color: #555 !important; border-bottom: 1px solid #ccc !important; }
-      .leaflet-control-attribution { background: rgba(255,255,255,0.75) !important; color: #888 !important; font-size: 9px !important; }
+      .leaflet-container { background: #14171a; }
+      .notam-page .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) saturate(.35) brightness(.95) contrast(.88); }  /* OSM 底圖轉暗色 */
+      .leaflet-bar a { background: var(--card) !important; color: var(--text) !important; border-bottom: 1px solid var(--border) !important; }
+      .leaflet-control-attribution { background: rgba(0,0,0,0.6) !important; color: #aaa !important; font-size: 11px !important; }
       .leaflet-popup-content-wrapper { background: #fff; color: #222; border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.2); }
       .leaflet-popup-tip { background: #fff; }
       .leaflet-popup-close-button { color: #888 !important; font-size: 18px !important; }
       .notam-popup-id { font-size: 14px; font-weight: 800; font-family: var(--mono); color: #111; margin-bottom: 6px; }
-      .notam-popup-badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700; color: #fff; margin-left: 8px; }
+      .notam-popup-badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 700; color: #fff; margin-left: 8px; }
       .notam-popup-row { font-size: 12px; color: #444; margin: 3px 0; }
-      .notam-popup-text { font-size: 11px; color: #666; margin-top: 8px; font-family: var(--mono); white-space: pre-wrap; max-height: 120px; overflow-y: auto; border-top: 1px solid #eee; padding-top: 6px; }
+      .notam-popup-text { font-size: 12px; color: #666; margin-top: 8px; font-family: var(--mono); white-space: pre-wrap; max-height: 120px; overflow-y: auto; border-top: 1px solid #eee; padding-top: 6px; }
 
       @media (max-width: 860px) {
         .notam-page { grid-template-columns: 1fr; height: auto; overflow: visible; }

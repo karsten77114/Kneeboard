@@ -1,10 +1,11 @@
 import store from '../store.js';
-import { fetchAccountStatus, updateAccountCredentials, reconnectAccount } from '../services/api.js';
+import { nightMode, setNightMode } from '../utils.js';
+import { fetchAccountStatus, updateAccountCredentials, reconnectAccount, restoreSessions } from '../services/api.js';
 import { checkAccessKey, saveAccessKey, hasAccessKey } from '../services/access.js';
 
 let unsubscribe;
 const pending = new Set();
-const STATUS = { idle: '尚未驗證', connecting: '連線中…', ok: '已連線', error: '連線失敗', expired: '連線已過期' };
+const STATUS = { idle: '尚未驗證', connecting: '連線中…', ok: '已連線', error: '連線失敗', expired: '連線已過期', passcode: '需要通行碼', offline: '離線' };
 function timestamp(value) { return value ? new Date(value).toLocaleString('zh-TW', { hour12: false }) : '尚未透過設定頁更新'; }
 
 export function mount(container) {
@@ -15,6 +16,8 @@ export function mount(container) {
     document.head.append(link);
   }
   container.innerHTML = `<section class="account-settings">
+    <article class="account-card settings-night"><header><h2>夜間降亮</h2><button type="button" id="night-toggle" class="btn btn-ghost" aria-pressed="${nightMode()}">${nightMode() ? '已開啟' : '已關閉'}</button></header>
+      <p class="field-hint">整個畫面壓暗並改用暖色文字，供夜間駕駛艙使用。上方放大鏡面板也有月亮按鈕。</p></article>
     <div class="settings-eyebrow">設定</div>
     <h1>帳號與連線</h1>
     <p class="settings-intro">管理 Kneeboard 使用的 LIDO 與 ELB 帳密。</p>
@@ -50,6 +53,11 @@ export function mount(container) {
     <p class="settings-footer">忘記上次儲存的密碼？請聯絡維護者協助重設。<br>密碼只用於本次更新，不會儲存在瀏覽器；成功後，各裝置重新連線即可使用新設定。</p>
   </section>`;
   container.scrollTop = 0;
+  container.querySelector('#night-toggle').onclick = e => {
+    setNightMode(!nightMode());
+    e.currentTarget.setAttribute('aria-pressed', String(nightMode()));
+    e.currentTarget.textContent = nightMode() ? '已開啟' : '已關閉';
+  };
   const updateStatus = () => {
     for (const card of container.querySelectorAll('.account-card[data-service]')) {
       const status = store.auth[card.dataset.service]?.status || 'idle';
@@ -74,7 +82,7 @@ export function mount(container) {
     if (message) message.textContent = error.passcode ? '請先輸入通行碼，才能讀取帳號設定。' : '暫時無法讀取設定狀態，請確認網路後再試。';
   });
   loadStatus();
-  container.querySelector('#access-card').addEventListener('access-saved', loadStatus);
+  container.querySelector('#access-card').addEventListener('access-saved', () => { loadStatus(); restoreSessions(); });
   for (const card of container.querySelectorAll('.account-card[data-service]')) {
     const service = card.dataset.service;
     const form = card.querySelector('form');

@@ -1,4 +1,5 @@
 import store from '../store.js';
+import { icon } from '../icons.js';
 
 // ── Data Tables (ported from PlanFlight tools.html) ───────────────
 
@@ -422,15 +423,15 @@ function _getPAContent(id) {
 
 // ── Layout ────────────────────────────────────────────────────────
 const _PA9_BTNS = [
-  { id: 'welcome', icon: '✈️', name: 'Welcome',    sub: '歡迎',    req: true  },
-  { id: 'delay',   icon: '⏱',  name: 'Gnd Delay',  sub: '地面延誤', req: false },
-  { id: 'descent', icon: '🛬',  name: 'Descent',    sub: '下降前',  req: true  },
-  { id: 'turb',    icon: '🌊',  name: 'Turbulence', sub: '亂流',    req: false },
-  { id: 'ice',     icon: '❄️',  name: 'De/Anti-Ice',sub: '除防冰',  req: false },
-  { id: 'ga',      icon: '🔄',  name: 'Missed App', sub: '重飛',    req: false },
-  { id: 'divert',  icon: '🛑',  name: 'Diversion',  sub: '備降',    req: false },
-  { id: 'cat',     icon: '⚡',  name: 'Unexp. CAT', sub: '突發亂流', req: false },
-  { id: 'unruly',  icon: '⚠️',  name: 'Final Warn', sub: '最終警告', req: false },
+  { id: 'welcome', icon: 'plane', name: 'Welcome',    sub: '歡迎',    req: true  },
+  { id: 'delay',   icon: 'clock',  name: 'Gnd Delay',  sub: '地面延誤', req: false },
+  { id: 'descent', icon: 'land',  name: 'Descent',    sub: '下降前',  req: true  },
+  { id: 'turb',    icon: 'wind',  name: 'Turbulence', sub: '亂流',    req: false },
+  { id: 'ice',     icon: 'snow',  name: 'De/Anti-Ice',sub: '除防冰',  req: false },
+  { id: 'ga',      icon: 'loop',  name: 'Missed App', sub: '重飛',    req: false },
+  { id: 'divert',  icon: 'turn',  name: 'Diversion',  sub: '備降',    req: false },
+  { id: 'cat',     icon: 'bolt',  name: 'Unexp. CAT', sub: '突發亂流', req: false },
+  { id: 'unruly',  icon: 'alert',  name: 'Final Warn', sub: '最終警告', req: false },
 ];
 
 function _render(container) {
@@ -438,12 +439,6 @@ function _render(container) {
 
   container.innerHTML = `
     <div class="pa-wrap">
-      <div class="cred-info" style="margin-bottom:8px">
-        <span class="tag">RAB Rev.10</span>§ 8.1 廣播詞 · 離線可用 ·
-        <span style="color:#93c5fd;font-weight:700">■</span> OFP自動帶入
-        <span style="color:var(--amber);font-weight:700">■</span> 手動填入（點擊修改）
-      </div>
-
       <!-- Captain name -->
       <div class="pa-cap-bar">
         <span class="pa-cap-label">機長姓名</span>
@@ -454,7 +449,7 @@ function _render(container) {
       <div class="pa9-grid">
         ${_PA9_BTNS.map(b => `
           <button class="pa9-btn${b.id === _paType ? ' active' : ''}" data-id="${b.id}">
-            <div class="pa9-icon">${b.icon}</div>
+            <div class="pa9-icon">${icon(b.icon, 22)}</div>
             <div class="pa9-name">${b.name}</div>
             <div class="pa9-sub">${b.sub}${b.req ? '<span class="pa9-req">必要</span>' : ''}</div>
           </button>`).join('')}
@@ -474,6 +469,12 @@ function _render(container) {
         <div id="pa-en" class="pa-body" style="${_paLang === 'zh' ? 'display:none' : ''}"></div>
         <div id="pa-zh" class="pa-body" style="${_paLang === 'en' ? 'display:none' : ''}"></div>
       </div>
+      <div class="cred-info" style="font-size:12px;color:var(--text2)">
+        <span class="tag">RAB Rev.10</span>§ 8.1 廣播詞 · 離線可用 ·
+        <span style="color:#93c5fd;font-weight:700">■</span> OFP自動帶入
+        <span style="color:var(--amber);font-weight:700">■</span> 手動填入（點擊修改）
+      </div>
+
     </div>`;
 
   // Captain name — restore + persist
@@ -554,9 +555,9 @@ function _renderQuickInputs(container) {
   if (_paType === 'divert') {
     inpDiv.style.display = 'block';
     inpDiv.innerHTML = `
-      <div style="font-size:10px;font-weight:700;color:var(--text3);margin-bottom:8px;letter-spacing:.5px;text-transform:uppercase">🛑 備降資訊</div>
+      <div style="font-size:11px;font-weight:700;color:var(--text3);margin-bottom:8px;letter-spacing:.5px;text-transform:uppercase">備降資訊</div>
       <div>
-        <div style="font-size:11px;color:var(--text2);margin-bottom:5px">備降機場 Alternate Airport <span style="font-size:9px;color:#93c5fd">← OFP ALTN</span></div>
+        <div style="font-size:12px;color:var(--text2);margin-bottom:5px">備降機場 Alternate Airport <span style="font-size:11px;color:#93c5fd">← OFP ALTN</span></div>
         <input id="qi-altn" class="input input-upper" placeholder="e.g. KHH" maxlength="6"
           style="width:120px;height:44px;font-size:18px;font-weight:800;letter-spacing:2px"
           value="${_paV.altnApt || ''}">
@@ -579,9 +580,9 @@ function _renderQuickInputs(container) {
   } else if (_paType === 'unruly') {
     inpDiv.style.display = 'block';
     inpDiv.innerHTML = `
-      <div style="font-size:10px;font-weight:700;color:var(--text3);margin-bottom:8px;letter-spacing:.5px;text-transform:uppercase">⚠️ 違規旅客資訊</div>
+      <div style="font-size:11px;font-weight:700;color:var(--text3);margin-bottom:8px;letter-spacing:.5px;text-transform:uppercase">⚠️ 違規旅客資訊</div>
       <div>
-        <div style="font-size:11px;color:var(--text2);margin-bottom:5px">座位號碼 Seat Number</div>
+        <div style="font-size:12px;color:var(--text2);margin-bottom:5px">座位號碼 Seat Number</div>
         <input id="qi-seat" class="input input-upper" placeholder="e.g. 24A" maxlength="4"
           style="width:100px;height:44px;font-size:18px;font-weight:800;letter-spacing:2px"
           value="${_paV.seatNo || ''}">
@@ -630,30 +631,30 @@ function _renderDescentForm(container) {
   ).join('');
 
   inpDiv.innerHTML = `
-    <div style="font-size:10px;font-weight:700;color:var(--text3);margin-bottom:12px;letter-spacing:.5px;text-transform:uppercase">🛬 Descent PA 填寫區（廣播稿即時更新）</div>
+    <div style="font-size:11px;font-weight:700;color:var(--text3);margin-bottom:12px;letter-spacing:.5px;text-transform:uppercase">Descent PA 填寫區（廣播稿即時更新）</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
       <div>
-        <div style="font-size:11px;color:var(--text2);margin-bottom:5px">✈️ ETA <span style="font-size:9px;font-weight:800;color:var(--amber)">UTC</span> <span style="font-size:9px;color:#93c5fd">← OFP</span></div>
+        <div style="font-size:12px;color:var(--text2);margin-bottom:5px">ETA <span style="font-size:11px;font-weight:800;color:var(--amber)">UTC</span> <span style="font-size:11px;color:#93c5fd">← OFP</span></div>
         <input type="text" id="pd-eta" inputmode="numeric" placeholder="HH:MM"
           style="${_INP};width:120px" value="${etaUTC}" maxlength="5"
           autocomplete="off" spellcheck="false">
-        <div id="pd-eta-local" style="font-size:10px;color:var(--text3);margin-top:3px;padding-left:2px"></div>
+        <div id="pd-eta-local" style="font-size:11px;color:var(--text3);margin-top:3px;padding-left:2px"></div>
       </div>
       <div>
-        <div style="font-size:11px;color:var(--text2);margin-bottom:5px">🕐 目前當地時間 <span style="font-size:9px;color:var(--green)">← 即時自動</span></div>
+        <div style="font-size:12px;color:var(--text2);margin-bottom:5px">目前當地時間 <span style="font-size:11px;color:var(--green)">← 即時自動</span></div>
         <div id="pd-now-display" style="height:44px;font-size:22px;font-weight:800;display:flex;align-items:center;padding:0 14px;background:var(--surface);border-radius:8px;color:var(--green);font-family:'SF Mono',monospace;letter-spacing:1px">${loc.time}</div>
       </div>
     </div>
     <div style="margin-bottom:10px">
-      <div style="font-size:11px;color:var(--text2);margin-bottom:5px">📅 當地日期 <span style="font-size:9px;color:var(--green)">← 自動</span></div>
+      <div style="font-size:12px;color:var(--text2);margin-bottom:5px">當地日期 <span style="font-size:11px;color:var(--green)">← 自動</span></div>
       <input type="date" id="pd-date" style="${_INP};width:160px;font-size:15px" value="${loc.date}">
     </div>
     <div style="margin-bottom:10px">
-      <div style="font-size:11px;color:var(--text2);margin-bottom:5px">🌤 天氣狀況</div>
+      <div style="font-size:12px;color:var(--text2);margin-bottom:5px">天氣狀況</div>
       <select id="pd-wx" style="${_SEL};width:220px">${wxOpts}</select>
     </div>
     <div>
-      <div style="font-size:11px;color:var(--text2);margin-bottom:5px">🌡 地面氣溫</div>
+      <div style="font-size:12px;color:var(--text2);margin-bottom:5px">地面氣溫</div>
       <div style="display:flex;align-items:center;gap:10px">
         <input type="number" id="pd-tc" placeholder="—" style="width:90px;height:44px;font-size:20px;font-weight:800;text-align:center;background:var(--card);border:1.5px solid var(--border);border-radius:8px;color:var(--text)">
         <span style="font-size:15px;color:var(--text2);font-weight:600">°C</span>
@@ -776,7 +777,7 @@ function _applyStyles() {
     }
     .pa-cap-label { font-size:12px; color:var(--text2); flex-shrink:0; font-weight:600; }
     .pa-cap-input {
-      flex:1; font-weight:700; font-size:15px; height:40px;
+      flex:1; font-weight:700; font-size:15px; height:44px;
       background:transparent; border:none; padding:0;
       color:var(--text); outline:none;
     }
@@ -794,11 +795,11 @@ function _applyStyles() {
     }
     .pa9-btn:hover:not(.active) { border-color:rgba(196,154,60,0.3); }
     .pa9-icon { font-size:20px; margin-bottom:2px; }
-    .pa9-name { font-size:11px; font-weight:700; letter-spacing:0.3px; }
-    .pa9-sub  { font-size:10px; color:var(--text3); margin-top:2px; }
+    .pa9-name { font-size:12px; font-weight:700; letter-spacing:0.3px; }
+    .pa9-sub  { font-size:11px; color:var(--text3); margin-top:2px; }
     .pa9-btn.active .pa9-sub { color:var(--text2); }
     .pa9-req {
-      display:inline-block; font-size:9px; font-weight:700;
+      display:inline-block; font-size:11px; font-weight:700;
       background:rgba(255,71,87,0.15); color:var(--red);
       border-radius:4px; padding:0 4px; margin-left:3px;
     }
@@ -828,7 +829,7 @@ function _applyStyles() {
     .pa-body { padding:14px; font-size:14px; line-height:2.1; color:var(--text); min-height:60px; }
 
     .pa-sub-label {
-      display:block; font-size:11px; font-weight:700; color:var(--text3);
+      display:block; font-size:12px; font-weight:700; color:var(--text3);
       margin:12px 0 4px; border-left:3px solid var(--border); padding-left:8px;
     }
     .pa-sub-label:first-child { margin-top:0; }

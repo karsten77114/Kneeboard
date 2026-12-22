@@ -1,13 +1,16 @@
 // Tools tab — FDP, Overtime, Pacific HF, FPL Decoder, Calc tools, External links
 import store from '../store.js';
 import { APP_VERSION } from '../utils.js';
+import { icon } from '../icons.js';
+import * as Hot from './hot.js';
 
 const TOOL_LIST = [
-  { id: 'fdp',      label: '⏱ Duty Time',    done: true },
-  { id: 'overtime', label: '💰 Overtime',     done: true },
-  { id: 'hf',       label: '📻 Pacific HF',  done: true },
-  { id: 'fpl',      label: '📡 FPL Decoder', done: true },
-  { id: 'links',    label: '🔗 外部連結',     done: true },
+  { id: 'fdp',      label: 'Duty Time',   icon: 'clock'   },
+  { id: 'hot',      label: '除冰 HOT',    icon: 'snow'    },
+  { id: 'overtime', label: 'Overtime',    icon: 'coin'    },
+  { id: 'hf',       label: 'Pacific HF',  icon: 'radio'   },
+  { id: 'fpl',      label: 'FPL Decoder', icon: 'antenna' },
+  { id: 'links',    label: '外部連結',    icon: 'link'    },
 ];
 
 let activeTool = 'fdp';
@@ -16,13 +19,13 @@ export function mount(container) {
   _render(container);
 }
 
-export function unmount(container) {}
+export function unmount() { Hot.unmount(); }
 
 function _render(container) {
   container.innerHTML = `
     <div class="sub-tabbar" id="tools-subtabs">
       ${TOOL_LIST.map(t =>
-        `<button class="sub-tab-btn ${t.id === activeTool ? 'active' : ''}" data-id="${t.id}">${t.label}</button>`
+        `<button class="sub-tab-btn ${t.id === activeTool ? 'active' : ''}" data-id="${t.id}">${icon(t.icon, 18)}${t.label}</button>`
       ).join('')}
     </div>
     <div id="tool-panel" style="padding:16px"></div>`;
@@ -31,6 +34,7 @@ function _render(container) {
     btn.onclick = () => {
       activeTool = btn.dataset.id;
       container.querySelectorAll('.sub-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.id === activeTool));
+      container.scrollTop = 0;
       _renderTool(container.querySelector('#tool-panel'));
     };
   });
@@ -41,8 +45,10 @@ function _render(container) {
 function _renderTool(panel) {
   panel.innerHTML = '<div style="max-width:640px;margin:0 auto"></div>';
   const inner = panel.firstElementChild;
+  Hot.unmount();
   switch (activeTool) {
     case 'fdp':      _renderDutyTime(inner); break;
+    case 'hot':      Hot.mount(inner);       break;
     case 'overtime': _renderOtWip(inner);    break;
     case 'hf':       _renderHF(inner);       break;
     case 'fpl':      _renderFpl(inner);      break;
@@ -55,15 +61,15 @@ function _renderTool(panel) {
 function _renderDutyTime(panel) {
   const today = new Date().toISOString().slice(0, 10);
   panel.innerHTML = `
-    <h3 style="font-size:16px;font-weight:800;margin-bottom:14px">⏱ Duty Time</h3>
+    <h3 style="font-size:16px;font-weight:800;margin-bottom:14px">Duty Time</h3>
 
     <!-- 機組配置 -->
     <div class="card" style="margin-bottom:10px">
       <div class="card-title">機組配置</div>
-      <div style="display:flex;gap:8px">
-        <button class="btn btn-primary" data-cfg="2P" style="flex:1">Single 2P</button>
-        <button class="btn btn-ghost"   data-cfg="3P" style="flex:1">Multiple 3P</button>
-        <button class="btn btn-ghost"   data-cfg="4P" style="flex:1">Double 4P</button>
+      <div class="cfg-row">
+        <button class="btn btn-primary" data-cfg="2P">Single<br>2P</button>
+        <button class="btn btn-ghost"   data-cfg="3P">Multiple<br>3P</button>
+        <button class="btn btn-ghost"   data-cfg="4P">Double<br>4P</button>
       </div>
     </div>
 
@@ -74,20 +80,20 @@ function _renderDutyTime(panel) {
         <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;min-height:44px">
           <input type="checkbox" id="dt-bunk" style="width:16px;height:16px;margin-top:2px;flex-shrink:0">
           <span style="font-size:13px;line-height:1.5">Class 1 Bunk PIC Discretion
-            <span style="display:block;font-size:11px;color:var(--text3)">3P: Max FT +4h (→16h)　4P: Max FT +6h (→18h)</span>
+            <span style="display:block;font-size:12px;color:var(--text3)">3P: Max FT +4h (→16h)　4P: Max FT +6h (→18h)</span>
           </span>
         </label>
         <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;min-height:44px">
           <input type="checkbox" id="dt-tzadapt" style="width:16px;height:16px;margin-top:2px;flex-shrink:0">
           <span style="font-size:13px;line-height:1.5">Time Diff ≥ 6h & Stay > 48h
-            <span style="display:block;font-size:11px;color:var(--text3)">返回基地後 48h 內不得安排飛航任務</span>
+            <span style="display:block;font-size:12px;color:var(--text3)">返回基地後 48h 內不得安排飛航任務</span>
           </span>
         </label>
         <div>
           <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;margin-bottom:8px;min-height:44px">
             <input type="checkbox" id="dt-dhd" style="width:16px;height:16px;margin-top:2px;flex-shrink:0">
             <span style="font-size:13px">DHD after OPS
-              <span style="display:block;font-size:11px;color:var(--text3)">DHD 時間計入 Duty Period，影響休息起算點</span>
+              <span style="display:block;font-size:12px;color:var(--text3)">DHD 時間計入 Duty Period，影響休息起算點</span>
             </span>
           </label>
           <div id="dt-dhd-dur" style="display:none;padding-left:26px;margin-bottom:4px">
@@ -103,7 +109,7 @@ function _renderDutyTime(panel) {
         <label id="dt-pic-disc-label" style="display:none;flex-direction:row;align-items:flex-start;gap:10px;cursor:pointer;min-height:44px">
           <input type="checkbox" id="dt-pic-disc" style="width:16px;height:16px;margin-top:2px;flex-shrink:0">
           <span style="font-size:13px">PIC Discretion (+2h FDP)
-            <span style="display:block;font-size:11px;color:var(--text3)">不可抗力/天災，機長裁量 3P FDP +2h → 最大 20h（Max FT 不變）</span>
+            <span style="display:block;font-size:12px;color:var(--text3)">不可抗力/天災，機長裁量 3P FDP +2h → 最大 20h（Max FT 不變）</span>
           </span>
         </label>
         <div>
@@ -119,10 +125,10 @@ function _renderDutyTime(panel) {
               <span style="color:var(--text3)">m</span>
             </div>
             <div style="display:flex;gap:6px">
-              <button type="button" id="dt-acc-before" style="flex:1;padding:5px 8px;border-radius:6px;border:none;font-size:11px;font-weight:700;cursor:pointer;background:rgba(96,165,250,.2);color:var(--blue)">✓ 首段前 Not Started</button>
-              <button type="button" id="dt-acc-after"  style="flex:1;padding:5px 8px;border-radius:6px;border:none;font-size:11px;font-weight:700;cursor:pointer;background:rgba(255,255,255,.06);color:var(--text3)">首段後 Started</button>
+              <button type="button" id="dt-acc-before" style="flex:1;padding:5px 8px;border-radius:6px;border:none;font-size:12px;font-weight:700;cursor:pointer;background:rgba(96,165,250,.2);color:var(--blue)">✓ 首段前 Not Started</button>
+              <button type="button" id="dt-acc-after"  style="flex:1;padding:5px 8px;border-radius:6px;border:none;font-size:12px;font-weight:700;cursor:pointer;background:rgba(255,255,255,.06);color:var(--text3)">首段後 Started</button>
             </div>
-            <div style="font-size:10px;color:var(--text3);line-height:1.5">首段前：FDP 上限不變，休息時間加在截止時間後不計入 FDP<br>首段後：FDP 上限延長 休息×50%，上限 24h</div>
+            <div style="font-size:11px;color:var(--text3);line-height:1.5">首段前：FDP 上限不變，休息時間加在截止時間後不計入 FDP<br>首段後：FDP 上限延長 休息×50%，上限 24h</div>
           </div>
         </div>
       </div>
@@ -133,8 +139,8 @@ function _renderDutyTime(panel) {
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
         <div class="card-title" id="dt-time-card-title" style="margin:0">時間 (UTC)</div>
         <div style="display:flex;gap:6px">
-          <button id="dt-mode-utc"   class="btn btn-primary" style="font-size:11px;font-weight:800;padding:5px 14px;height:30px">UTC</button>
-          <button id="dt-mode-local" class="btn btn-ghost"   style="font-size:11px;font-weight:800;padding:5px 14px;height:30px">Local</button>
+          <button id="dt-mode-utc"   class="btn btn-primary" style="font-size:12px;font-weight:800;padding:5px 14px;height:30px">UTC</button>
+          <button id="dt-mode-local" class="btn btn-ghost"   style="font-size:12px;font-weight:800;padding:5px 14px;height:30px">Local</button>
         </div>
       </div>
 
@@ -194,78 +200,78 @@ function _renderDutyTime(panel) {
     <!-- CAR 07-02A 規定 -->
     <div class="card">
       <div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer" id="dt-ref-hdr">
-        <div style="font-size:13px;font-weight:700;color:var(--text2)">📋 CAR 07-02A 規定說明</div>
+        <div style="font-size:13px;font-weight:700;color:var(--text2)">CAR 07-02A 規定說明</div>
         <span id="dt-ref-arrow" style="color:var(--text3);font-size:12px">▼</span>
       </div>
       <div id="dt-ref-body" style="display:none;margin-top:12px">
-        <div style="font-size:11px;color:var(--text3);margin-bottom:8px">REF.: CAR 07-02A ART. 37/37-2/38/38-3/38-4/39/41/42/43/43-1</div>
+        <div style="font-size:12px;color:var(--text3);margin-bottom:8px">REF.: CAR 07-02A ART. 37/37-2/38/38-3/38-4/39/41/42/43/43-1</div>
         <div style="font-size:12px;color:var(--text2);margin-bottom:8px;line-height:1.9">
           Flight time of any pilot shall not exceed <b>120h / 30 days</b>, <b>300h / 90 days</b>, <b>1000h / 12 months</b>.
         </div>
         <div style="overflow-x:auto">
         <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:340px">
           <thead><tr>
-            <th style="padding:7px 6px;text-align:left;border-bottom:2px solid var(--border);color:var(--text3);font-size:11px"></th>
+            <th style="padding:7px 6px;text-align:left;border-bottom:2px solid var(--border);color:var(--text3);font-size:12px"></th>
             <th style="padding:7px 6px;text-align:center;border-bottom:2px solid var(--border);color:var(--blue);white-space:nowrap">Single<br><span style="font-size:14px;font-weight:900">2P</span></th>
             <th style="padding:7px 6px;text-align:center;border-bottom:2px solid var(--border);color:var(--gold);white-space:nowrap">Multiple<br><span style="font-size:14px;font-weight:900">3P</span></th>
             <th style="padding:7px 6px;text-align:center;border-bottom:2px solid var(--border);color:var(--green);white-space:nowrap">Double<br><span style="font-size:14px;font-weight:900">4P</span></th>
           </tr></thead>
           <tbody>
             <tr style="background:rgba(255,255,255,0.02)">
-              <td style="padding:7px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border)">Min Rest Before Duty</td>
+              <td style="padding:7px 6px;color:var(--text2);font-size:12px;border-bottom:1px solid var(--border)">Min Rest Before Duty</td>
               <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--blue);border-bottom:1px solid var(--border)">10h</td>
               <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--gold);border-bottom:1px solid var(--border)">10h</td>
               <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--green);border-bottom:1px solid var(--border)">10h</td>
             </tr>
             <tr>
-              <td style="padding:7px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border);vertical-align:top">Min Rest After Duty ①</td>
-              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:11px;line-height:1.9">
+              <td style="padding:7px 6px;color:var(--text2);font-size:12px;border-bottom:1px solid var(--border);vertical-align:top">Min Rest After Duty ①</td>
+              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:12px;line-height:1.9">
                 <div style="color:var(--text3)">FT≤8h</div><div style="font-size:14px;font-weight:900;color:var(--blue)">10h</div>
                 <div style="color:var(--text3);margin-top:4px">8h&lt;FT≤10h</div><div style="font-size:14px;font-weight:900;color:var(--blue)">18h</div>
               </td>
-              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:11px;line-height:1.9">
+              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:12px;line-height:1.9">
                 <div style="color:var(--text3)">FT≤8h</div><div style="font-size:14px;font-weight:900;color:var(--gold)">10h</div>
                 <div style="color:var(--text3);margin-top:4px">8h&lt;FT≤12h</div><div style="font-size:14px;font-weight:900;color:var(--gold)">18h</div>
                 <div style="color:var(--text3);margin-top:4px">12h&lt;FT≤16h</div><div style="font-size:14px;font-weight:900;color:var(--gold)">24h</div>
               </td>
-              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:11px;line-height:1.9">
+              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:12px;line-height:1.9">
                 <div style="color:var(--text3)">FT≤8h</div><div style="font-size:14px;font-weight:900;color:var(--green)">10h</div>
                 <div style="color:var(--text3);margin-top:4px">8h&lt;FT≤16h</div><div style="font-size:14px;font-weight:900;color:var(--green)">18h</div>
                 <div style="color:var(--text3);margin-top:4px">16h&lt;FT≤18h</div><div style="font-size:14px;font-weight:900;color:var(--green)">22h</div>
               </td>
             </tr>
             <tr style="background:rgba(255,255,255,0.02)">
-              <td style="padding:7px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border)">Max FDP</td>
+              <td style="padding:7px 6px;color:var(--text2);font-size:12px;border-bottom:1px solid var(--border)">Max FDP</td>
               <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--blue);border-bottom:1px solid var(--border)">14h</td>
-              <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--gold);border-bottom:1px solid var(--border)">18h<span style="font-size:10px;font-weight:400;color:var(--text3)"> ★</span></td>
+              <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--gold);border-bottom:1px solid var(--border)">18h<span style="font-size:11px;font-weight:400;color:var(--text3)"> ★</span></td>
               <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--green);border-bottom:1px solid var(--border)">24h</td>
             </tr>
             <tr>
-              <td style="padding:7px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border);vertical-align:top">Max FT in 24h</td>
-              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:11px;line-height:1.9">
+              <td style="padding:7px 6px;color:var(--text2);font-size:12px;border-bottom:1px solid var(--border);vertical-align:top">Max FT in 24h</td>
+              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:12px;line-height:1.9">
                 <div style="font-size:14px;font-weight:900;color:var(--blue)">10h</div>
               </td>
-              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:11px;line-height:1.9">
+              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:12px;line-height:1.9">
                 <div style="color:var(--text3)">No C1</div><div style="font-size:14px;font-weight:900;color:var(--gold)">12h</div>
                 <div style="color:var(--text3);margin-top:4px">With C1</div><div style="font-size:14px;font-weight:900;color:var(--gold)">16h</div>
               </td>
-              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:11px;line-height:1.9">
+              <td style="padding:7px 6px;text-align:center;border-bottom:1px solid var(--border);font-size:12px;line-height:1.9">
                 <div style="color:var(--text3)">No C1</div><div style="font-size:14px;font-weight:900;color:var(--green)">12h</div>
                 <div style="color:var(--text3);margin-top:4px">With C1</div><div style="font-size:14px;font-weight:900;color:var(--green)">18h</div>
               </td>
             </tr>
             <tr style="background:rgba(255,255,255,0.02)">
-              <td style="padding:7px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border)">Min Rest in 7 Days ⑥</td>
+              <td style="padding:7px 6px;color:var(--text2);font-size:12px;border-bottom:1px solid var(--border)">Min Rest in 7 Days ⑥</td>
               <td colspan="3" style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--text);border-bottom:1px solid var(--border)">30h</td>
             </tr>
             <tr>
-              <td style="padding:7px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border)">Max FT in 7 Days</td>
+              <td style="padding:7px 6px;color:var(--text2);font-size:12px;border-bottom:1px solid var(--border)">Max FT in 7 Days</td>
               <td style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--blue);border-bottom:1px solid var(--border)">32h</td>
               <td style="padding:7px 6px;text-align:center;font-weight:700;color:var(--text3);border-bottom:1px solid var(--border)">N/A</td>
               <td style="padding:7px 6px;text-align:center;font-weight:700;color:var(--text3);border-bottom:1px solid var(--border)">N/A</td>
             </tr>
             <tr style="background:rgba(255,255,255,0.02)">
-              <td style="padding:7px 6px;color:var(--text2);font-size:11px">Max DP in 30 Days ②</td>
+              <td style="padding:7px 6px;color:var(--text2);font-size:12px">Max DP in 30 Days ②</td>
               <td colspan="3" style="padding:7px 6px;text-align:center;font-size:15px;font-weight:900;color:var(--text)">230h</td>
             </tr>
           </tbody>
@@ -290,7 +296,7 @@ function _renderDutyTime(panel) {
           <div>⑪ Accommodation (Started): Max FDP increased by 50% of rest duration (capped at 24h).</div>
         </div>
         <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);font-size:12px;color:var(--text2);line-height:1.9">
-          <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px">中文說明</div>
+          <div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px">中文說明</div>
           <div>① 飛行時間以任意 24 小時內計算。</div>
           <div>② 值勤時段上限可延長至 260h；備勤及 Deadhead 時間合計最多 30h 可計入。</div>
           <div>③ 備勤前，飛行員須有連續 10 小時之休息。</div>
@@ -308,7 +314,7 @@ function _renderDutyTime(panel) {
           <div style="margin-top:4px">⑩ 過夜（尚未執行）：實際 FDP 扣除休息時間（延長無上限）。</div>
           <div>⑪ 過夜（已開始執行）：Max FDP 增加休息時間之 50%（上限至 24h）。</div>
         </div>
-        <div style="margin-top:10px;font-size:10px;color:var(--text3);text-align:center">Non-operational reference only · Refer to company manuals</div>
+        <div style="margin-top:10px;font-size:11px;color:var(--text3);text-align:center">Non-operational reference only · Refer to company manuals</div>
       </div>
     </div>`;
 
@@ -366,8 +372,8 @@ function _renderDutyTime(panel) {
     if (!bUtc || !bLocal) return;
     bUtc.className   = `btn ${mode === 'utc'   ? 'btn-primary' : 'btn-ghost'}`;
     bLocal.className = `btn ${mode === 'local' ? 'btn-primary' : 'btn-ghost'}`;
-    bUtc.style.cssText   = 'font-size:11px;font-weight:800;padding:5px 14px;height:30px';
-    bLocal.style.cssText = 'font-size:11px;font-weight:800;padding:5px 14px;height:30px';
+    bUtc.style.cssText   = 'font-size:12px;font-weight:800;padding:5px 14px;height:30px';
+    bLocal.style.cssText = 'font-size:12px;font-weight:800;padding:5px 14px;height:30px';
     const tzLabel    = panel.querySelector('#dt-tz-label');
     const cardTitle  = panel.querySelector('#dt-time-card-title');
     const sLabel     = panel.querySelector('#dt-s-label');
@@ -465,8 +471,8 @@ function _buildTimeline({ startMin, endMin, cutoffMin, restStartMin, earliestRep
     const align = pos < 5 ? 'left' : pos > 88 ? 'right' : 'center';
     const tx    = align === 'left' ? '0' : align === 'right' ? '-100%' : '-50%';
     const tick  = `<div style="width:1px;height:5px;background:${c};margin:0 auto"></div>`;
-    const text  = `<div style="font-size:9px;font-weight:800;color:${c};white-space:nowrap;text-align:${align}">${top}</div>
-      <div style="font-size:9px;color:${dim?c:'var(--text3)'};white-space:nowrap;line-height:1.2;text-align:${align}">${bot}</div>`;
+    const text  = `<div style="font-size:11px;font-weight:800;color:${c};white-space:nowrap;text-align:${align}">${top}</div>
+      <div style="font-size:11px;color:${dim?c:'var(--text3)'};white-space:nowrap;line-height:1.2;text-align:${align}">${bot}</div>`;
     const inner = pin === 'above' ? text + tick : tick + text;
     return `<div style="position:absolute;left:${pos}%;transform:translateX(${tx});${pin==='above'?'bottom:0':'top:0'}">${inner}</div>`;
   };
@@ -513,7 +519,7 @@ function _buildTimeline({ startMin, endMin, cutoffMin, restStartMin, earliestRep
     </div>`).join('');
 
   return `
-    <div style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.7px;margin-bottom:6px">
+    <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.7px;margin-bottom:6px">
       Duty &amp; Rest Visualization (UTC)
     </div>
 
@@ -532,15 +538,15 @@ function _buildTimeline({ startMin, endMin, cutoffMin, restStartMin, earliestRep
         <div style="position:absolute;left:0;top:0;width:${wid(startMin,cutoffMin)}%;height:100%;
           background:repeating-linear-gradient(-45deg,rgba(96,165,250,0.18),rgba(96,165,250,0.18) 3px,transparent 3px,transparent 6px);
           border-right:2px dashed rgba(96,165,250,0.55)">
-          ${!endMin ? `<span style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:10px;font-weight:700;color:rgba(96,165,250,0.9);white-space:nowrap">Max ${dur(maxFdpEff)}</span>` : ''}
+          ${!endMin ? `<span style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:11px;font-weight:700;color:rgba(96,165,250,0.9);white-space:nowrap">Max ${dur(maxFdpEff)}</span>` : ''}
         </div>
         ${endMin ? `<div style="position:absolute;left:0;top:0;width:${wid(startMin,endMin)}%;height:100%;background:${fdpColor};display:flex;align-items:center;justify-content:space-between;padding:0 7px;overflow:hidden">
-          <span style="font-size:10px;font-weight:800;color:#fff;white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,0.6)">${fdpOk===false?'✗':'✓'} ${dur(fdpMin ?? (endMin-startMin))}</span>
-          <span style="font-size:9px;color:rgba(255,255,255,0.7);white-space:nowrap">/ ${dur(maxFdpEff)}</span>
+          <span style="font-size:11px;font-weight:800;color:#fff;white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,0.6)">${fdpOk===false?'✗':'✓'} ${dur(fdpMin ?? (endMin-startMin))}</span>
+          <span style="font-size:11px;color:rgba(255,255,255,0.7);white-space:nowrap">/ ${dur(maxFdpEff)}</span>
         </div>` : ''}
         ${dhdMin > 0 && endMin ? `<div style="position:absolute;left:${pct(endMin)}%;top:0;width:${wid(endMin,endMin+dhdMin)}%;height:100%;
           background:rgba(251,191,36,0.55);border-left:1px solid rgba(251,191,36,0.7);display:flex;align-items:center;justify-content:center">
-          <span style="font-size:9px;font-weight:800;color:#fff">DHD</span>
+          <span style="font-size:11px;font-weight:800;color:#fff">DHD</span>
         </div>` : ''}
       </div>
 
@@ -550,11 +556,11 @@ function _buildTimeline({ startMin, endMin, cutoffMin, restStartMin, earliestRep
         ${restStartMin && earliestReportMin ? `<div style="position:absolute;left:${pct(restStartMin)}%;top:0;width:${wid(restStartMin,earliestReportMin)}%;height:100%;
           background:repeating-linear-gradient(-45deg,rgba(234,88,12,0.30),rgba(234,88,12,0.30) 3px,transparent 3px,transparent 6px);
           border-right:2px dashed rgba(234,88,12,0.70);display:flex;align-items:center;padding-left:8px">
-          <span style="font-size:10px;font-weight:700;color:rgba(251,146,60,1.0);white-space:nowrap">Req ${dur(minRest)}</span>
+          <span style="font-size:11px;font-weight:700;color:rgba(251,146,60,1.0);white-space:nowrap">Req ${dur(minRest)}</span>
         </div>` : ''}
         ${restStartMin && nextMin ? `<div style="position:absolute;left:${pct(restStartMin)}%;top:0;width:${wid(restStartMin,nextMin)}%;height:100%;background:${rstColor};display:flex;align-items:center;justify-content:space-between;padding:0 7px;overflow:hidden">
-          <span style="font-size:10px;font-weight:800;color:#fff;white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,0.6)">${restOk===false?'✗':'✓'} ${dur(nextMin-restStartMin)}</span>
-          <span style="font-size:9px;color:rgba(255,255,255,0.7);white-space:nowrap">/ ${dur(minRest)}</span>
+          <span style="font-size:11px;font-weight:800;color:#fff;white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,0.6)">${restOk===false?'✗':'✓'} ${dur(nextMin-restStartMin)}</span>
+          <span style="font-size:11px;color:rgba(255,255,255,0.7);white-space:nowrap">/ ${dur(minRest)}</span>
         </div>` : ''}
       </div>
 
@@ -564,7 +570,7 @@ function _buildTimeline({ startMin, endMin, cutoffMin, restStartMin, earliestRep
     <div style="position:relative;height:36px;margin-top:1px">${restLbls}</div>
 
     <!-- Legend — always full set, dimmed when inactive -->
-    <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:10px;color:var(--text3);padding-top:8px;border-top:1px solid rgba(255,255,255,0.06)">
+    <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--text3);padding-top:8px;border-top:1px solid rgba(255,255,255,0.06)">
       <span style="display:flex;align-items:center;gap:4px;${!endMin?'opacity:0.35':''}"><span style="display:inline-block;width:12px;height:9px;background:rgba(34,197,94,0.75);border-radius:2px"></span>Actual FDP</span>
       <span style="display:flex;align-items:center;gap:4px"><span style="display:inline-block;width:12px;height:9px;background:repeating-linear-gradient(-45deg,rgba(96,165,250,0.4),rgba(96,165,250,0.4) 2px,transparent 2px,transparent 4px);border-radius:2px"></span>Max FDP</span>
       <span style="display:flex;align-items:center;gap:4px;${!dhdMin?'opacity:0.35':''}"><span style="display:inline-block;width:12px;height:9px;background:rgba(251,191,36,0.55);border-radius:2px"></span>DHD</span>
@@ -718,16 +724,16 @@ function _calcDutyTime(panel, cfg, accMode = 'before', timeMode = 'utc') {
 
   // Max Duty cutoff
   html += `<div style="background:var(--surface);border-radius:8px;padding:10px 12px">
-    <div style="font-size:10px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">⏱ Max Duty 截止</div>
+    <div style="font-size:11px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">Max Duty 截止</div>
     <div style="font-size:18px;font-weight:800;color:var(--gold);font-family:monospace">${fmtUtc(cutoffMin)}</div>
-    <div style="font-size:11px;color:var(--text3);margin-top:2px">${fmtDate(cutoffMin)} · FDP ${fmtDur(maxFdpEff)}${accActive && accMode === 'before' ? ` +Acc ${fmtDur(accMin)}` : accActive && accMode === 'after' ? ` (延長 +${fmtDur(Math.floor(accMin*0.5))})` : ''}</div>
+    <div style="font-size:12px;color:var(--text3);margin-top:2px">${fmtDate(cutoffMin)} · FDP ${fmtDur(maxFdpEff)}${accActive && accMode === 'before' ? ` +Acc ${fmtDur(accMin)}` : accActive && accMode === 'after' ? ` (延長 +${fmtDur(Math.floor(accMin*0.5))})` : ''}</div>
   </div>`;
 
   // Max FT
   html += `<div style="background:var(--surface);border-radius:8px;padding:10px 12px">
-    <div style="font-size:10px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">✈ Max Flight Time</div>
+    <div style="font-size:11px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">Max Flight Time</div>
     <div style="font-size:18px;font-weight:800;color:var(--blue);font-family:monospace">${fmtDur(maxFt)}</div>
-    <div style="font-size:11px;margin-top:2px;${ftMin !== null ? `font-weight:700;color:${ftOk?'var(--green)':'var(--red)'}` : 'color:var(--text3)'}">
+    <div style="font-size:12px;margin-top:2px;${ftMin !== null ? `font-weight:700;color:${ftOk?'var(--green)':'var(--red)'}` : 'color:var(--text3)'}">
       ${ftMin !== null ? `實際 ${fmtDur(ftMin)} ${ftOk ? '✓' : '✗ 超限'}` : `${hasBunk && cfg !== '2P' ? 'With Bunk' : 'Standard'}`}
     </div>
   </div>`;
@@ -738,7 +744,7 @@ function _calcDutyTime(panel, cfg, accMode = 'before', timeMode = 'utc') {
   if (fdpMin !== null) {
     html += `<div style="background:${fdpOk?'rgba(34,197,94,.1)':'rgba(239,68,68,.1)'};border:1px solid ${fdpOk?'rgba(34,197,94,.3)':'rgba(239,68,68,.3)'};border-radius:8px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
       <span style="font-size:13px;font-weight:700;color:${fdpOk?'var(--green)':'var(--red)'}">
-        ${fdpOk ? '✓ FDP 在限制內' : `✗ FDP 超限 ${fmtDur(fdpMin - maxFdpEff)}`}${accActive && accMode === 'before' ? '<span style="font-size:10px;font-weight:400;color:var(--text3)"> (已扣除 Acc 休息)</span>' : ''}
+        ${fdpOk ? '✓ FDP 在限制內' : `✗ FDP 超限 ${fmtDur(fdpMin - maxFdpEff)}`}${accActive && accMode === 'before' ? '<span style="font-size:11px;font-weight:400;color:var(--text3)"> (已扣除 Acc 休息)</span>' : ''}
       </span>
       <span style="font-size:16px;font-weight:800;font-family:monospace;color:${fdpOk?'var(--green)':'var(--red)'}">${fmtDur(fdpMin)}</span>
     </div>`;
@@ -750,19 +756,19 @@ function _calcDutyTime(panel, cfg, accMode = 'before', timeMode = 'utc') {
       <span style="font-size:18px;line-height:1">⚠</span>
       <div>
         <div style="font-size:13px;font-weight:700;color:var(--yellow)">觸及 WOCL (02:00–05:00 LT)</div>
-        <div style="font-size:11px;color:var(--text3);margin-top:3px">連續 2 天 → 34h 休息　連續 3 天 → 54h 休息<br>（各有 ≥14h 休息則免除）</div>
+        <div style="font-size:12px;color:var(--text3);margin-top:3px">連續 2 天 → 34h 休息　連續 3 天 → 54h 休息<br>（各有 ≥14h 休息則免除）</div>
       </div>
     </div>`;
   }
 
   // Min rest after duty
   html += `<div style="background:var(--surface);border-radius:8px;padding:10px 14px;margin-bottom:8px">
-    <div style="font-size:10px;color:var(--text3);text-transform:uppercase;margin-bottom:6px">任務後最低休息</div>
+    <div style="font-size:11px;color:var(--text3);text-transform:uppercase;margin-bottom:6px">任務後最低休息</div>
     <div style="display:flex;align-items:center;justify-content:space-between">
       <span style="font-size:12px;color:var(--text2)">${cfg}${ftMin !== null ? ` · FT ${fmtDur(ftMin)}` : ' · FT 未輸入 (以≤8h計)'}${hasPicDisc && cfg==='3P' ? ' · PIC Disc.' : ''}</span>
       <span style="font-size:17px;font-weight:800;color:var(--text)">${fmtDur(minRest)}</span>
     </div>
-    ${earliestReportMin !== null ? `<div style="font-size:11px;color:var(--text3);margin-top:5px">
+    ${earliestReportMin !== null ? `<div style="font-size:12px;color:var(--text3);margin-top:5px">
       ${dhdMin > 0 ? `<span>DHD ${fmtDur(dhdMin)} → 休息起算 ${fmtUtc(restStartMin)} (Block-In +${fmtDur(Math.max(dhdMin, 30))})</span><br>` : `<span>休息起算：Block-In → ${fmtUtc(restStartMin)}</span><br>`}
       最早可報到：<b style="color:var(--text2)">${fmtUtc(earliestReportMin)}</b> (${fmtDate(earliestReportMin)})
     </div>` : ''}
@@ -775,7 +781,7 @@ function _calcDutyTime(panel, cfg, accMode = 'before', timeMode = 'utc') {
         <span style="font-size:13px;font-weight:700;color:${restOk?'var(--green)':'var(--red)'}">${restOk ? '✓ 休息充足' : '✗ 休息不足'}</span>
         <span style="font-size:12px;color:var(--text2)">實際 ${fmtDur(restActualMin)} / 最低 ${fmtDur(minRest)}</span>
       </div>
-      ${!restOk ? `<div style="font-size:11px;color:var(--red);margin-top:4px">不足 ${fmtDur(minRest - restActualMin)}</div>` : ''}
+      ${!restOk ? `<div style="font-size:12px;color:var(--red);margin-top:4px">不足 ${fmtDur(minRest - restActualMin)}</div>` : ''}
     </div>`;
   }
 
@@ -783,7 +789,7 @@ function _calcDutyTime(panel, cfg, accMode = 'before', timeMode = 'utc') {
   if (hasTzAdapt) {
     html += `<div style="background:rgba(96,165,250,.1);border:1px solid rgba(96,165,250,.3);border-radius:8px;padding:10px 14px">
       <div style="font-size:13px;font-weight:700;color:var(--blue)">🌍 時區適應規定</div>
-      <div style="font-size:11px;color:var(--text2);margin-top:4px;line-height:1.6">時差 ≥ 6h & 停留 > 48h：返回基地後 48h 內不得安排飛航任務<br>（DHD 含最低休息則可）</div>
+      <div style="font-size:12px;color:var(--text2);margin-top:4px;line-height:1.6">時差 ≥ 6h & 停留 > 48h：返回基地後 48h 內不得安排飛航任務<br>（DHD 含最低休息則可）</div>
     </div>`;
   }
 
@@ -794,7 +800,7 @@ function _calcDutyTime(panel, cfg, accMode = 'before', timeMode = 'utc') {
 
 function _renderOtWip(panel) {
   panel.innerHTML = `
-    <h3 style="font-size:16px;font-weight:800;margin-bottom:14px">💰 Overtime 計算</h3>
+    <h3 style="font-size:16px;font-weight:800;margin-bottom:14px">Overtime 計算</h3>
     <div class="card">
       <div class="card-title">Block Time 計算</div>
       <div style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.6">
@@ -821,7 +827,7 @@ function _renderOtWip(panel) {
           <input class="input" id="ot-act-in" type="text" placeholder="1400" style="height:40px">
         </div>
       </div>
-      <button class="btn btn-primary" id="btn-ot-calc" style="width:100%">⚡ 計算</button>
+      <button class="btn btn-primary" id="btn-ot-calc" style="width:100%">計算</button>
       <div id="ot-result" style="margin-top:12px"></div>
     </div>`;
 
@@ -861,11 +867,11 @@ function _calcOt() {
   res.innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
       <div style="background:var(--surface);border-radius:8px;padding:10px 12px">
-        <div style="font-size:10px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">計畫飛行時間</div>
+        <div style="font-size:11px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">計畫飛行時間</div>
         <div style="font-size:18px;font-weight:800;color:var(--text)">${fmtD(schedFt)}</div>
       </div>
       <div style="background:var(--surface);border-radius:8px;padding:10px 12px">
-        <div style="font-size:10px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">實際飛行時間</div>
+        <div style="font-size:11px;color:var(--text3);text-transform:uppercase;margin-bottom:4px">實際飛行時間</div>
         <div style="font-size:18px;font-weight:800;color:var(--text)">${fmtD(actFt)}</div>
       </div>
     </div>
@@ -875,7 +881,7 @@ function _calcOt() {
     </div>
     <div style="background:${hasOt?'rgba(239,68,68,.1)':'rgba(34,197,94,.1)'};border:1px solid ${hasOt?'rgba(239,68,68,.3)':'rgba(34,197,94,.3)'};border-radius:8px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between">
       <span style="font-size:13px;font-weight:700;color:${hasOt?'var(--red)':'var(--green)'}">${hasOt?`✗ 超時 ${fmtD(otMins)}`:'✓ 無 Overtime'}</span>
-      <span style="font-size:11px;color:var(--text3)">實際 Block-In ${fmt(actIn)}</span>
+      <span style="font-size:12px;color:var(--text3)">實際 Block-In ${fmt(actIn)}</span>
     </div>`;
 }
 
@@ -894,7 +900,7 @@ function _renderHF(panel) {
       ]
     },
     {
-      title: '🌺 Hawaii Departures',
+      title: 'Hawaii Departures',
       rows: [
         { route: 'Hawaii → California / Pacific NW / Alaska', pri: '5574',  sec: '8843'  },
         { route: 'Hawaii → Southbound',                       pri: '5643',  sec: '8867'  },
@@ -902,7 +908,7 @@ function _renderHF(panel) {
       ]
     },
     {
-      title: '🌏 Other Pacific Regions',
+      title: 'Other Pacific Regions',
       rows: [
         { route: 'Guam Area',                             pri: '11384', sec: '8870'  },
         { route: 'Alaska / North Pacific (West of 150°W)', pri: '6673',  sec: '5667'  },
@@ -916,14 +922,14 @@ function _renderHF(panel) {
     `<span style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-family:'JetBrains Mono','SF Mono',monospace;font-size:13px;font-weight:700;color:${color};white-space:nowrap">${f} kHz</span>`;
 
   panel.innerHTML = `
-    <h3 style="font-size:16px;font-weight:800;margin-bottom:4px">📻 Pacific HF Frequencies</h3>
-    <div style="font-size:11px;color:var(--text3);margin-bottom:14px">Source: radio.arinc.net/pacific · Valid May 2026</div>
+    <h3 style="font-size:16px;font-weight:800;margin-bottom:4px">Pacific HF Frequencies</h3>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:14px">Source: radio.arinc.net/pacific · Valid May 2026</div>
 
     ${HF_GROUPS.map(g => `
       <div class="card" style="margin-bottom:10px">
         <div class="card-title">${g.title}</div>
         <table style="width:100%;border-collapse:collapse;font-size:13px">
-          <thead><tr style="color:var(--text3);font-size:10px;text-transform:uppercase">
+          <thead><tr style="color:var(--text3);font-size:11px;text-transform:uppercase">
             <th style="text-align:left;padding:4px 0;border-bottom:1px solid var(--border)">Route</th>
             <th style="text-align:center;padding:4px 6px;border-bottom:1px solid var(--border)">Primary</th>
             <th style="text-align:center;padding:4px 6px;border-bottom:1px solid var(--border)">Secondary</th>
@@ -940,7 +946,7 @@ function _renderHF(panel) {
         </table>
       </div>`).join('')}
 
-    <div style="font-size:11px;color:var(--text3);margin-top:4px;line-height:1.6">
+    <div style="font-size:12px;color:var(--text3);margin-top:4px;line-height:1.6">
       SELCAL 頻率請參閱 OFP 或公司 SOP。<br>
       以上頻率適用於 ARINC/SITA 太平洋地區空地通訊，非 ACARS 使用。
     </div>`;
@@ -1100,7 +1106,7 @@ function _fplHtml(r) {
         border-radius:4px;padding:2px 6px;min-width:28px;text-align:center;flex-shrink:0;
         white-space:nowrap">${esc(code)}</span>
       <span style="font-size:12px;color:${active ? 'var(--text)' : 'var(--text3)'};
-        line-height:1.35;word-break:keep-all">${esc(desc)}</span>
+        line-height:1.35;min-width:0;overflow-wrap:anywhere">${esc(desc)}</span>
     </div>`;
   };
 
@@ -1109,13 +1115,13 @@ function _fplHtml(r) {
       <span style="font-size:16px">${icon}</span>
       <div>
         <div style="font-size:14px;font-weight:800;color:var(--text)">${title}</div>
-        ${sub ? `<div style="font-size:11px;color:var(--text3);margin-top:1px">${sub}</div>` : ''}
+        ${sub ? `<div style="font-size:12px;color:var(--text3);margin-top:1px">${sub}</div>` : ''}
       </div>
     </div>`;
 
   const imetaRow = (label, val) =>
     `<div style="display:flex;gap:10px;padding:5px 0;border-bottom:1px solid var(--border-dim);align-items:baseline;flex-wrap:wrap">
-      <span style="font-size:11px;color:var(--text3);min-width:90px;flex-shrink:0">${label}</span>
+      <span style="font-size:12px;color:var(--text3);min-width:90px;flex-shrink:0">${label}</span>
       <span style="font-size:13px;color:var(--text)">${val}</span>
     </div>`;
 
@@ -1133,14 +1139,14 @@ function _fplHtml(r) {
   html += `<div class="card" style="margin-bottom:12px">
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
       <div style="background:var(--surface);border-radius:8px;padding:10px 12px">
-        <div style="font-size:10px;color:var(--text3);letter-spacing:.8px;margin-bottom:4px">CALLSIGN</div>
+        <div style="font-size:11px;color:var(--text3);letter-spacing:.8px;margin-bottom:4px">CALLSIGN</div>
         <div style="font-size:22px;font-weight:900;color:var(--gold);font-family:monospace">${esc(r.callsign)}</div>
         <div style="font-size:12px;color:var(--text2);margin-top:3px">${esc(r.acType)} · Wake: ${_WAKE[r.wake]||r.wake||'—'}</div>
       </div>
       <div style="background:var(--surface);border-radius:8px;padding:10px 12px">
-        <div style="font-size:10px;color:var(--text3);letter-spacing:.8px;margin-bottom:4px">ROUTE</div>
+        <div style="font-size:11px;color:var(--text3);letter-spacing:.8px;margin-bottom:4px">ROUTE</div>
         <div style="font-size:20px;font-weight:900;color:var(--blue);font-family:monospace">${esc(r.dep||'????')} → ${esc(r.dest||'????')}</div>
-        <div style="font-size:11px;color:var(--text2);margin-top:3px">DEP ${r.depTime||'—'}Z &nbsp;·&nbsp; EET ${r.eet||'—'} &nbsp;·&nbsp; ALTN ${esc(r.altns)||'—'}</div>
+        <div style="font-size:12px;color:var(--text2);margin-top:3px">DEP ${r.depTime||'—'}Z &nbsp;·&nbsp; EET ${r.eet||'—'} &nbsp;·&nbsp; ALTN ${esc(r.altns)||'—'}</div>
       </div>
     </div>
     ${imetaRow('Flight Rules', `${mono(r.rules||'—')} &nbsp;${_RULES[r.rules]||''}`)}
@@ -1153,28 +1159,28 @@ function _fplHtml(r) {
 
   // ── COM/NAV (Item 10a) ────────────────────────────────────────
   html += `<div class="card" style="margin-bottom:12px">
-    ${sectionHdr('📡', '通訊與導航設備 (COM/NAV — 10A)')}
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+    ${sectionHdr(icon('antenna', 16), '通訊與導航設備 (COM/NAV — 10A)')}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px">
       ${_ALL_NAV.map(([c,d]) => chip(c, d, navSet.has(c))).join('')}
     </div>
   </div>`;
 
   // ── Surveillance (Item 10b) ───────────────────────────────────
   html += `<div class="card" style="margin-bottom:12px">
-    ${sectionHdr('🎯', '監視設備 (SURVEILLANCE — 10B)')}
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+    ${sectionHdr(icon('search', 16), '監視設備 (SURVEILLANCE — 10B)')}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px">
       ${_ALL_SSR.map(([c,d]) => chip(c, d, ssrSet.has(c), 'var(--gold)')).join('')}
     </div>
   </div>`;
 
   // ── PBN (Item 18) ─────────────────────────────────────────────
   html += `<div class="card" style="margin-bottom:12px">
-    ${sectionHdr('ℹ️', '其他資訊與導航性能 (ITEM 18 & PBN)')}
+    ${sectionHdr(icon('book', 16), '其他資訊與導航性能 (ITEM 18 & PBN)')}
     <div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:8px;display:flex;align-items:center;gap:6px">
       <span style="width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block"></span>
       性能基礎導航 (PBN — PERFORMANCE BASED NAVIGATION)
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:14px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px;margin-bottom:14px">
       ${_ALL_PBN.map(([c,d]) => chip(c, d, pbnSet.has(c), 'var(--green)')).join('')}
     </div>`;
 
@@ -1206,22 +1212,22 @@ function _fplHtml(r) {
 function _renderFpl(panel) {
   const autoFpl = store.briefing?.icaoFpl || '';
   panel.innerHTML = `
-    <h3 style="font-size:16px;font-weight:800;margin-bottom:14px">📡 ICAO FPL Decoder</h3>
+    <h3 style="font-size:16px;font-weight:800;margin-bottom:14px">ICAO FPL Decoder</h3>
     <div class="card" style="margin-bottom:12px">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
         <div class="card-title" style="margin:0">飛行計畫輸入</div>
         ${autoFpl
-          ? `<span style="font-size:11px;color:var(--green);font-weight:600">✓ 已從 LIDO 自動帶入</span>`
+          ? `<span style="font-size:12px;color:var(--green);font-weight:600">✓ 已從 LIDO 自動帶入</span>`
           : store.briefing
-            ? `<span style="font-size:11px;color:var(--text3)">航班已載入，但 LIDO 未回傳 FPL 資料</span>`
-            : `<span style="font-size:11px;color:var(--text3)">尚未載入航班</span>`
+            ? `<span style="font-size:12px;color:var(--text3)">航班已載入，但 LIDO 未回傳 FPL 資料</span>`
+            : `<span style="font-size:12px;color:var(--text3)">尚未載入航班</span>`
         }
       </div>
       <textarea id="fpl-input" class="input mono" rows="5"
         placeholder="(FPL-JX726-IS&#10;-A321/M&#10;-SDE3FGHIJ4J5M1RWXYZ/LB1V1&#10;-WMKK0920&#10;-N0450F370 DCT MAYAN ...&#10;-RCTP0255 RCSS&#10;-PBN/A1B1C1D1L1O1S2 NAV/... REG/B58212 SEL/HKJP)"
         style="width:100%;font-size:12px;resize:vertical;min-height:100px;font-family:'JetBrains Mono','SF Mono',monospace">${autoFpl}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px">
-        <button class="btn btn-primary" id="btn-fpl-decode" style="flex:1">⚡ 解析 Decode</button>
+        <button class="btn btn-primary" id="btn-fpl-decode" style="flex:1">解析 Decode</button>
         <button class="btn btn-ghost"   id="btn-fpl-reset"  style="flex:0 0 auto">重置</button>
       </div>
     </div>
@@ -1279,16 +1285,16 @@ function _renderLinks(panel) {
   ];
 
   panel.innerHTML = `
-    <h3 style="font-size:15px;font-weight:800;margin-bottom:12px">🔗 外部連結</h3>
+    <h3 style="font-size:15px;font-weight:800;margin-bottom:12px">外部連結</h3>
     ${LINKS.map(g => `
       <div class="section-title" style="margin-bottom:6px">${g.group}</div>
       <div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px">
         ${g.items.map(item => `
           <a href="${item.url}" target="_blank" rel="noopener"
             style="display:inline-flex;align-items:center;gap:5px;padding:7px 12px;background:var(--card);border:1px solid var(--border);border-radius:20px;color:var(--text);text-decoration:none;font-size:13px;font-weight:600;white-space:nowrap">
-            ${item.label}<span style="color:var(--text3);font-size:11px">↗</span>
+            ${item.label}<span style="color:var(--text3);font-size:12px">↗</span>
           </a>`).join('')}
       </div>`).join('')}
-    <div style="text-align:center;color:var(--text3);font-size:11px;margin-top:16px">Kneeboard ${APP_VERSION}</div>`;
+    <div style="text-align:center;color:var(--text3);font-size:12px;margin-top:16px">Kneeboard ${APP_VERSION}</div>`;
 }
 

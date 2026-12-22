@@ -24,7 +24,7 @@ const OUT = /U\/S\b|\bUNSERVICEABLE\b|\bUNSERVICEABILITY\b|\bOUT OF SER(?:VICE)?
 
 // 依「最先出現的設施」決定類別；other 用來擋掉不需要列的項目（停止線燈、停機位等）
 const FACILITY = [
-  ['approach', /\b(?:ILS|LOC|LLZ|LDA|GP|GS|GLS|GBAS|MLS|IAP|IAC|PAPI|VASIS?|PALS|SALS|ALS|MALSR|RTZL|RCLL|REDL|RENL|TDZL?|RVR|SEQUENCED|SFL|(?:APCH|APPROACH)[- ](?:LGT|LIGHT|GUIDANCE)|RWY-THR-ID-LGT|RWY-(?:EDGE|END|CL)-LGT|LIGHTING SYSTEM|LGT SYSTEM|(?:RNP|RNAV|VOR|NDB)[A-Z0-9 ()-]{0,12}(?:APCH|RWY ?\d))\b/],
+  ['approach', /\b(?:ILS|LOC|LLZ|LDA|GP|GS|GLS|GBAS|MLS|IAP|IAC|PAPI|VASIS?|PALS|SALS|ALS|MALSR|RTZL|RCLL|REDL|RENL|TDZL?|RVR|SEQUENCED|SFL|(?:APCH|APPROACH)[- ](?:LGT|LIGHT|GUIDANCE)|RWY-THR-ID-LGT|RWY-(?:EDGE|END|CL)-LGT|LIGHTING SYSTEM|LGT SYSTEM|(?:RNP|RNAV|VOR|NDB)[A-Z0-9 ()-]{0,12}APCH|(?:RNP|RNAV|D?VOR(?:\/?DME)?|NDB(?:\/DME)?)(?:[ -][A-Z])? ?RWY ?\d{2}[LCR]?)\b/],
   ['navaid',   /\b(?:D?VOR(?:TAC|\/?DME)?|TACAN|NDB|DME|LOCATOR)\b/],
   ['other',    /\bRWY INCURSION\b|\bSTOP[- ]?BAR|\bACFT STANDS?\b(?! TXL)|\bPRKG BAY\b|\bT(?:AXIING|WY)-(?:GUIDANCE|EDGE|CL)|\bHOLDING POSITION|\bCHECK ?POINTS?\b|\bAIRSPACE\b|\bAPRON\b(?! TXL)|\bSID\b|\bSTAR\b|\bRTE\b|\bAWY\b/],
   ['runway',   /\b(?:RWYS?|RUNWAYS?) ?\d{2}/],
@@ -119,21 +119,23 @@ export function classify(text, inherit = false) {
     return best;
   };
   // 「CLOSURE OF X」「UNSERVICEABILITY OF X」的主詞在後面，其餘在前面
-  let f, mid;
+  let f, mid, tail = '';   // tail：從設施字眼開始的後文
   if (o && /^(?:CLOSURE|UNSERVICEABILITY|DECOMMISSIONING)$/.test(o[0]) && /^\s+(?:AND [A-Z ]+ )?OF\b/.test(t.slice(o.index + o[0].length))) {
     const after = t.slice(o.index + o[0].length);
-    f = first(after); mid = f ? after.slice(0, f.index + 40).split(/ DUE | FOR /)[0] : '';
+    f = first(after); mid = f ? after.slice(0, f.index + 40).split(/ DUE | FOR /)[0] : ''; tail = f ? mid.slice(f.index) : '';
   } else {
     // 同一句換了主詞時（RWY … WERE COMMISSIONED … FORMER TWY B6 … DECOMMISSIONED）只看最後一段
     let before = o ? t.slice(0, o.index) : t;
     const clause = before.split(/[.;]\s|\bCONSEQUENTLY\b|\bCOMMISSIONED\b/).pop();
     if (first(clause)) before = clause;
-    f = first(before); mid = f ? before.slice(f.index) : '';
-    if (!f && o && !/:$/.test(t)) { const after = t.slice(o.index); f = first(after); mid = f ? after.slice(f.index) : ''; }
+    f = first(before); mid = tail = f ? before.slice(f.index) : '';
+    if (!f && o && !/:$/.test(t)) { const after = t.slice(o.index); f = first(after); mid = tail = f ? after.slice(f.index) : ''; }
   }
   if (!f || f.kind === 'other') return null;
   // 跑道外的施工區
   if (f.kind === 'runway' && /\bCLOSURE AREA\b/.test(t) && /\b(?:BEYOND|OUTSIDE|ABEAM) (?:THE )?(?:(?:END|THR) OF )?RWY/.test(t)) return null;
+  // 「VOR RWY 19R … PROC WITHDRAWN」「VOR-A IAP SUSPENDED」：停用的是進場程序，導航台本身仍可用
+  if (f.kind === 'navaid' && /^[^.;,]{0,40}\b(?:PROC|PROCEDURES?|IAP|IAC|APCH|APPROACH(?:ES)?)\b/.test(tail)) return 'approach';
   if (f.kind === 'navaid' && /\bILS\b/.test(t)) return 'approach';         // DME ASSOCIATED WITH ILS
   if (f.kind === 'runway' && /\bFLT PROC\b/.test(t)) return 'approach';
   // 「RWY 25L PAPI U/S」「RWY 26R ALS U/S」「RWY 14 PROC … WITHDRAWN」：主詞是助導航設施或程序，不是跑道

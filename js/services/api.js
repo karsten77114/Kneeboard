@@ -61,8 +61,8 @@ export async function ensureLido() {
       storage.saveLidoToken(newToken);
       store.setAuth('lido', { token: newToken, status: 'ok' });
       return true;
-    } catch {
-      store.setAuth('lido', { status: 'error' });
+    } catch (e) {
+      store.setAuth('lido', { status: _authFailStatus(e) });
       return false;
     } finally {
       _lidoLoginInflight = null;
@@ -117,6 +117,7 @@ export async function fetchBriefing(flight, dateStr, dep = '', dest = '') {
     throw new Error(res.data?.error || `伺服器錯誤 ${res.status}`);
   }
 
+  if (store.auth.lido.status !== 'ok') store.setAuth('lido', { status: 'ok' });
   // Success → persist for offline use (background, non-blocking) and tag as live.
   putBriefing(_briefingKey(flight, date), res.data).catch(() => {});
   return { ...res.data, _source: 'live', _fetchedAt: Date.now() };
@@ -127,48 +128,46 @@ function _dropLidoSession() {
   store.setAuth('lido', { token: null, status: 'error' });
 }
 
-export async function fetchFlightList(dateStr) {
-  const token = storage.getLidoToken();
-  if (!token) return [];
-
-  const date = dateStr.replace(/-/g, '');
-  const res = await requestJson(`${WORKER}/flights?sessionToken=${encodeURIComponent(token)}&date=${date}`);
-  if (res.status === 401) {
-    _dropLidoSession();
-    throw new Error('session_expired');
-  }
-  return res.ok && Array.isArray(res.data) ? res.data : [];
-}
-
 // 從 localStorage 還原 token 狀態並在背景驗證 / 自動登入。
 export function restoreSessions() {
   const lido = storage.getLidoToken();
-  if (lido) store.setAuth('lido', { token: lido, status: 'ok' });
+  // 有 token 不等於連得上：驗證成功才顯示已連線
+  if (lido) store.setAuth('lido', { token: lido, status: store.auth.lido.status === 'ok' ? 'ok' : 'connecting' });
   const elb = storage.getELBToken();
-  if (elb) store.setAuth('elb', { token: elb, status: 'ok' });
+  if (elb) store.setAuth('elb', { token: elb, status: store.auth.elb.status === 'ok' ? 'ok' : 'connecting' });
   return verifySessions().catch(() => {});
 }
 
+// 失敗原因 → 狀態：需要通行碼、離線、其他失敗
+const _authFailStatus = e => (e?.passcode ? 'passcode' : e?.offline ? 'offline' : 'error');
+
 // 驗證兩個 session 是否有效，過期時自動重新登入
-export async function verifySessions() {
-  // LIDO
+export function verifySessions() {
+  return Promise.allSettled([_verifyLido(), _verifyElb()]);
+}
+
+async function _verifyLido() {
   const lidoToken = storage.getLidoToken();
   if (lidoToken) {
     try {
-      await fetchFlightList(new Date().toISOString().split('T')[0]);
+      const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const res = await requestJson(`${WORKER}/flights?sessionToken=${encodeURIComponent(lidoToken)}&date=${date}`);
+      if (res.status === 401) { _dropLidoSession(); throw new Error('session_expired'); }
+      if (!res.ok) throw new Error(`伺服器錯誤 ${res.status}`);
       store.setAuth('lido', { status: 'ok' });
     } catch (e) {
       if (e.message === 'session_expired') {
         // 自動重新登入
         await ensureLido();
-      }
+      } else store.setAuth('lido', { status: _authFailStatus(e) });
     }
   } else {
     // 沒有 token，直接自動登入
     await ensureLido();
   }
+}
 
-  // ELB
+async function _verifyElb() {
   const elbToken = storage.getELBToken();
   if (elbToken) {
     try {
@@ -178,7 +177,7 @@ export async function verifySessions() {
       if (/session|auth|401/i.test(e.message)) {
         storage.clearELBToken();
         await _ensureElb();
-      }
+      } else store.setAuth('elb', { status: _authFailStatus(e) });
     }
   } else {
     await _ensureElb();
@@ -335,7 +334,7 @@ async function _ensureElb() {
       store.setAuth('elb', { token: newToken, status: 'ok' });
       return newToken;
     } catch (e) {
-      store.setAuth('elb', { status: 'error' });
+      store.setAuth('elb', { status: _authFailStatus(e) });
       throw e;
     } finally {
       _elbLoginInflight = null;
@@ -350,18 +349,23 @@ const _ELB_SKIP = new Set([
 ]);
 
 // 存到期「時刻」，離線快取才能在還原時重算剩餘天數
+// 有多個期限時取最早的
 function _expireAt(baseIso, expArr) {
-  const days = expArr?.[0]?.relativeTime?.days;
   const base = baseIso ? new Date(baseIso).getTime() : NaN;
-  return days && Number.isFinite(base) ? base + days * 86400000 : null;
+  const ends = (expArr || []).map(x => (x.date ? new Date(x.date).getTime() : x.relativeTime?.days ? base + x.relativeTime.days * 86400000 : NaN)).filter(Number.isFinite);
+  return ends.length ? Math.min(...ends) : null;
 }
 
-function _daysUntil(at) {
-  return Number.isFinite(at) ? Math.round((at - Date.now()) / 86400000) : null;
+// activeFlights 只代表航班紀錄已開啟（起飛前一天就可能存在），要看 OUT／OFF／ON／IN 實際時間
+export function flightPhase(f) {
+  const t = k => f?.[k]?.actual || null;
+  const at = [['in', 'oooiIn'], ['on', 'oooiOn'], ['air', 'oooiOff'], ['out', 'oooiOut']].find(([, k]) => t(k));
+  return { phase: at ? at[0] : 'open', at: at ? t(at[1]) : null, flightNum: f?.flightNum || '', dep: f?.originStationCode || '', dest: f?.destinationStationCode || '' };
 }
 
-export function calcExpireDays(baseIso, expArr) {
-  return _daysUntil(_expireAt(baseIso, expArr));
+// 以 UTC 日曆日計算：0＝今天到期，負數＝已過期。與畫面上的到期日期永遠一致
+function _daysUntil(at, now = Date.now()) {
+  return Number.isFinite(at) ? Math.floor(at / 86400000) - Math.floor(now / 86400000) : null;
 }
 
 // 向 Worker 代理一次 ELB WebSocket 查詢，session 過期時自動重新登入
@@ -404,20 +408,23 @@ export async function getMELFull(id, token) {
     const d  = ma?.maintActionDeferral;
     if (d) {
       ml._category   = d.deferralCategoryOther || d.deferralCategory || '?';
-      ml._expireAt   = _expireAt(ml.originDateTime, d.expiration);
+      // ELB 規則 MaintenanceSignature：從維修簽放起算，不是故障回報時間
+      ml._expireAt   = _expireAt(ma.signatureDate || ma.originDateTime || ml.originDateTime, d.expiration);
+      ml._restricted = !!d.restrictionLevelIds?.length;
       ml._expireDays = _daysUntil(ml._expireAt);
     }
     const refs     = ma?.actionAuthorityRef || [];
     const primary  = refs.filter(r => r.typeOfReference !== 'ACTION');
-    const melRef   = primary.find(r => r.typeOfReference === 'MEL' || r.typeOfDocumentOther === 'MEL')?.documentNumber;
-    const cdlRef   = primary.find(r => r.typeOfReference === 'CDL' || r.typeOfDocumentOther === 'CDL')?.documentNumber;
+    const pick     = t => [...new Set(primary.filter(r => r.typeOfReference === t || r.typeOfDocumentOther === t).map(r => r.documentNumber).filter(Boolean))].join(' / ');
+    const melRef   = pick('MEL'), cdlRef = pick('CDL');
     if (melRef)      { ml._melCode = melRef; ml._refType = 'MEL'; }
     else if (cdlRef) { ml._melCode = cdlRef; ml._refType = 'CDL'; }
-    else             { ml._refType = 'OTH'; }
+    else if (ma)     { ml._refType = 'OTH'; ml._refDoc = primary.map(r => r.documentNumber).filter(Boolean).join(' / '); }
 
-    const exp0 = d?.expiration?.[0];
-    if (!ml._expireDays && exp0?.quantity && exp0?.unitName) {
-      ml._expireLimit = `${exp0.quantity} ${exp0.unitName}`;
+    const limits = (d?.expiration || []).filter(x => x.quantity && x.unitName);
+    if (limits.length) {
+      ml._expireLimit = limits.map(x => `${x.quantity} ${x.unitName}`).join('／');   // 從簽放起算的總額度，不是剩餘量
+      ml._limitFrom   = String(ma.signatureDate || ma.originDateTime || '').slice(5, 10).replace('-', '/');
     }
   }
   return ml;
@@ -425,36 +432,39 @@ export async function getMELFull(id, token) {
 
 export async function getNTCFull(id, token) {
   const ntc = await elbQuery('getNoteToCrew', { id }, token).catch(() => null);
-  if (!ntc) return null;
-  const act  = ntc.ntcActions?.[0];
+  return ntc && _fillNtc(ntc, id);
+}
+
+function _fillNtc(ntc, id) {
+  // 更新過的 NTC 有多筆紀錄（CREATED、UPDATED…），要用最新一筆
+  const act  = [...(ntc.ntcActions || [])].sort((a, b) => String(b.originDateTime || '').localeCompare(String(a.originDateTime || '')))[0];
   ntc._title = ntc.recordName || id;
   ntc._text  = act?.comments?.trim() || '';
-  const expDate = act?.expiration?.[0]?.date;
-  if (expDate) {
-    ntc._expireAt   = new Date(expDate).getTime();
-    ntc._expireDays = _daysUntil(ntc._expireAt);
-  }
+  ntc._updated = ntc.ntcActions?.length > 1 ? String(act.originDateTime || '').slice(5, 10).replace('-', '/') : '';
+  ntc._expireAt   = _expireAt(act?.originDateTime, act?.expiration);
+  ntc._expireDays = _daysUntil(ntc._expireAt);
   return ntc;
 }
 
 export async function getFlightDetails(flight, token) {
   const ids = flight.maintLogIds || [];
-  if (!ids.length) return { autoland: false, defects: [] };
+  if (!ids.length) return { autoland: false, defects: [], routine: 0, missing: 0 };
   const logs = await Promise.all(ids.map(id => elbQuery('getMaintLog', { id }, token).catch(() => null)));
   const autoland = logs.some(ml => ml?.faultDescription === 'AUTOLAND SATISFACTORY');
-  const defectLogs = logs.filter(ml =>
-    ml && ml.faultDescription && !_ELB_SKIP.has(ml.faultDescription) &&
-    (ml.recordName?.startsWith('FL') || ml.recordName?.startsWith('CL'))
-  );
+  const real = logs.filter(ml => ml && !_ELB_SKIP.has(ml.faultDescription));
+  // ML 也包含維修人員發現的故障；只有排定工作（REQUEST PERFORM …）收成件數
+  const routine = ml => ml.recordName?.startsWith('ML') && /^\s*REQUEST(?:ED)? (?:TO )?PERFORM\b/i.test(ml.comments || '');
+  const defectLogs = real.filter(ml => !routine(ml));
   const defects = await Promise.all(defectLogs.map(async ml => {
     const maId = ml.latestMaintActionId;
     if (maId) {
       const ma = await elbQuery('getMaintAction', { id: maId }, token).catch(() => null);
       if (ma) ml._actionDesc = ma.maintActionDescription?.trim() || '';
+      else ml._actionMissing = true;
     }
     return ml;
   }));
-  return { autoland, defects };
+  return { autoland, defects, routine: real.length - defectLogs.length, missing: logs.filter(ml => !ml).length };
 }
 
 // 預載 ELB 所有資料並存入 store（在航班查詢後背景執行）
@@ -489,42 +499,49 @@ async function _loadElb(reg) {
 
     const maintIds  = Array.isArray(state.deferredDefects) ? state.deferredDefects : [];
     const ntcIds    = Array.isArray(state.notesToCrew)    ? state.notesToCrew    : [];
+    // 尚未處理或暫停處理的故障：不在暫緩清單內，必須另外列出
+    const openIds   = [...new Set([state.openDefects, state.suspendedDefects, state.suspendedOpenDefects].flatMap(x => (Array.isArray(x) ? x : [])))].filter(id => !maintIds.includes(id));
     const flightIds = (Array.isArray(state.closedFlights)  ? state.closedFlights  : []).slice(0, 8);
 
-    const [melResults, ntcResults, flightResults] = await Promise.all([
+    const activeIds = Array.isArray(state.activeFlights) ? state.activeFlights : [];
+
+    const [melResults, openResults, ntcResults, flightResults, activeResults] = await Promise.all([
       Promise.all(maintIds.map(id => getMELFull(id, token))),
+      Promise.all(openIds.map(id => getMELFull(id, token))),
       Promise.all(ntcIds.map(id => getNTCFull(id, token))),
       Promise.all(flightIds.map(id => elbQuery('getFlightLog', { id }, token).catch(() => null))),
+      Promise.all(activeIds.map(id => elbQuery('getFlightLog', { id }, token).catch(() => null))),
     ]);
 
-    const sortedFlights = flightResults.filter(Boolean).sort((a, b) => {
-      const ta = a.oooiOff?.actual || a.oooiOut?.actual || '';
-      const tb = b.oooiOff?.actual || b.oooiOut?.actual || '';
-      return tb > ta ? 1 : -1;
-    });
+    // closedFlights 已由新到舊；沒有起飛時間的航段保留在原位，不可排到最後
+    const sortedFlights = flightResults.filter(Boolean);
     const details = await Promise.all(sortedFlights.map(f => getFlightDetails(f, token)));
-    sortedFlights.forEach((f, i) => { f._autoland = details[i].autoland; f._defects = details[i].defects; });
+    sortedFlights.forEach((f, i) => { f._autoland = details[i].autoland; f._defects = details[i].defects; f._routine = details[i].routine; f._missing = details[i].missing; });
 
     const mel = melResults.filter(Boolean);
     const ntc = ntcResults.filter(Boolean);
     // 讀不到的項目要計數並告知，不能默默當作沒有故障
-    const missingMel = maintIds.length - mel.length;
+    const open = openResults.filter(Boolean);
+    const missingMel = maintIds.length - mel.length + openIds.length - open.length;
     const missingNtc = ntcIds.length - ntc.length;
     const result = {
       fleetType: (Array.isArray(state.facets) && state.facets.find(f => !/[_]/.test(f))) || 'STARLUX',
-      inFlight:  Array.isArray(state.activeFlights) && state.activeFlights.length > 0,
-      mel, ntc, missingMel, missingNtc,
+      // null＝沒有進行中的航班；'unknown'＝有但讀不到
+      current: !activeIds.length ? null : (p => p.find(x => x.phase !== 'open') || (p.length === activeIds.length && p[0]) || { phase: 'unknown' })(activeResults.filter(Boolean).map(flightPhase)),
+      missingFlights: flightResults.filter(f => !f).length,
+      mel, open, ntc, missingMel, missingNtc,
       flights: sortedFlights,
     };
     // 只有完整結果才覆蓋離線快取
-    if (!missingMel && !missingNtc && !mel.some(m => m._incomplete)) putElb(reg, result).catch(() => {});
+    const flightsOk = !result.missingFlights && sortedFlights.every(f => !f._missing && !f._defects.some(m => m._actionMissing));
+    if (!missingMel && !missingNtc && flightsOk && ![...mel, ...open].some(m => m._incomplete)) putElb(reg, result).catch(() => {});
     commit({ reg, ...result, loading: false, error: null, _source: 'live', _fetchedAt: Date.now() });
   } catch (e) {
     const cached = await getElb(reg);
     if (cached?.data) {
       const fresh = list => (list || []).map(x => x._expireAt ? { ...x, _expireDays: _daysUntil(x._expireAt) } : x);
       commit({
-        ...cached.data, reg, mel: fresh(cached.data.mel), ntc: fresh(cached.data.ntc),
+        ...cached.data, reg, mel: fresh(cached.data.mel), open: fresh(cached.data.open), ntc: (cached.data.ntc || []).map(n => (n.ntcActions ? _fillNtc(n, n._title) : fresh([n])[0])),
         loading: false, error: null, _source: 'cache', _fetchedAt: cached.savedAt,
       });
     } else {
