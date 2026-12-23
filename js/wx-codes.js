@@ -85,6 +85,20 @@ export const CATEGORIES = [
   ['LIFR', '低於 500 ft', '低於 1 SM', '約 1600 m 以下'],
 ];
 
+// ICAO 沒有 VFR／MVFR／IFR／LIFR 分類；對應的是 Annex 2 的 VMC minima 與 Annex 6 的進場分類
+export const VMC = [
+  ['10,000 ft 以上', '8 km', '水平 1500 m、垂直 1000 ft'],
+  ['高於 3000、未達 10,000 ft', '5 km', '水平 1500 m、垂直 1000 ft'],
+  ['3000 ft 以下', '5 km', '水平 1500 m、垂直 1000 ft', 'F、G 類空域：雲外並可見地面'],
+  ['管制地帶機場', '地面 5 km', '雲幕 1500 ft 以上', 'VFR 起降或進入航線；特種 VFR 除外'],
+];
+export const APPROACH = [
+  ['Type A', '250 ft 以上', '—', 'MDH 或 DH'],
+  ['Type B CAT I', '200 ft 以上', 'RVR 550 m 以上', '或能見度 800 m 以上；DH 低於 250 ft'],
+  ['Type B CAT II', '100 至未達 200 ft', 'RVR 300 m 以上'],
+  ['Type B CAT III', '低於 100 ft 或無 DH', 'RVR 低於 300 m 或無限制', '現行 ICAO 不再細分 IIIA／IIIB／IIIC'],
+];
+
 // 圖例 viewBox 為 64×40；L 線、F 實心、T 文字
 const L = (d, x = '') => `<path d="${d}"${x}/>`;
 const F = d => `<path class="f" d="${d}"/>`;
@@ -202,7 +216,7 @@ export function searchCodes(query) {
   const ok = q ? matcher(q) : () => true;
   return {
     decoded: q ? decodeWx(q) : null,
-    wx: filter(WX, ok), terms: filter(TERMS, ok), categories: CATEGORIES.filter(ok),
+    wx: filter(WX, ok), terms: filter(TERMS, ok), categories: CATEGORIES.filter(ok), vmc: VMC.filter(r => ok([...r, 'ICAO VMC MINIMA'])), approach: APPROACH.filter(r => ok([...r, 'ICAO CAT 進場分類'])),
     symbols: filter(SYMBOLS, ([zh, en, , note]) => ok([zh, en, note])),   // 圖的 SVG 原始碼不參與比對
   };
 }

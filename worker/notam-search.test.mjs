@@ -89,8 +89,10 @@ test('電碼表搜尋與資料完整性', () => {
   assert.deepEqual(searchCodes('積冰').symbols.flatMap(([, rows]) => rows.map(r => r[0])).slice(0, 2), ['中度積冰', '強烈積冰']);
   assert.equal(searchCodes('path').symbols.length, 0);   // SVG 原始碼不可被搜到
   for (const q of ['+', '(', '[', '\\', '$', '///']) assert.doesNotThrow(() => searchCodes(q), q);
+  assert.equal(searchCodes('vmc').vmc.length, 4);
+  assert.ok(searchCodes('icao').approach.length && searchCodes('CAT II').approach.length);
   const none = searchCodes('zzz');
-  for (const k of ['wx', 'terms', 'categories', 'symbols']) assert.equal(none[k].length, 0, k);
+  for (const k of ['wx', 'terms', 'categories', 'vmc', 'approach', 'symbols']) assert.equal(none[k].length, 0, k);
   const codes = Object.values(WX).flat().map(r => r[0]);
   assert.equal(new Set(codes).size, codes.length);
   for (const r of Object.values(TERMS).flat()) assert.ok(r[0] && r[1], r[0]);

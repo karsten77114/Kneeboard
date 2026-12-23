@@ -13,6 +13,7 @@ import { defectBadge, defectListHtml, phaseText } from '../elb-format.js';
 
 // Gate Info is reached from a Briefing entry point (demoted from a top-level tab).
 let _view = 'briefing';   // 'briefing' | 'gate'
+let _panel = null;         // 目前掛載的 Briefing 面板；左欄的門圖示要在這裡開 Gate
 let _split = false;        // iPad 橫向：航班卡移到左欄，由 mountSummary 負責
 let _crewOpen = false;     // 客艙簡報是否展開
 let _extra = { key: '', kg: 0 };   // Pilot extra fuel，只屬於目前這份 OFP
@@ -32,6 +33,7 @@ function _live(container, render) {
 export function mount(container, { split = false } = {}) {
   _view = 'briefing';
   _split = split;
+  _panel = container;
   container._unsub = _live(container, _render);
   // Trigger ELB load on mount — same as ELB tab, so MEL shows without needing to visit ELB first
   _ensureElbLoaded(true);
@@ -40,6 +42,15 @@ export function mount(container, { split = false } = {}) {
 export function unmount(container) {
   if (_view === 'gate') Gate.unmount(container.querySelector('#brief-gate-panel'));
   if (container._unsub) container._unsub();
+  _panel = null;
+}
+
+// 門圖示：iPad 左欄在其他頁籤也按得到，先切回 Briefing 再開
+function _openGate() {
+  if (!_panel) document.querySelector('#fc-subtabs [data-tab=briefing]')?.click();
+  if (!_panel || _view === 'gate') return;
+  _view = 'gate';
+  _render(_panel);
 }
 
 // iPad 橫向左欄：航班與 FMS 輸入
@@ -263,7 +274,7 @@ function _render(container) {
   container.innerHTML = `
     <div class="view-content">
 
-      ${_split ? `<button class="brief-gate-entry" id="brief-gate-btn">${icon('door')}<span>Gate Info</span><small>Gate · Terminal · ADS-B ›</small></button>` : '<div id="brief-summary"></div>'}
+      ${_split ? '' : '<div id="brief-summary"></div>'}
 
       <!-- NOTAM 停用設施摘要 -->
       ${_outageCard(d)}
@@ -306,10 +317,6 @@ function _render(container) {
   }));
   container.querySelectorAll('.nd-card details').forEach(el =>
     el.addEventListener('toggle', () => { el.open ? _ndOpen.add(el.dataset.k) : _ndOpen.delete(el.dataset.k); }));
-  document.getElementById('brief-gate-btn')?.addEventListener('click', () => {
-    _view = 'gate';
-    _render(container);
-  });
 }
 
 // 備降航路：主備降展開，其餘收成一行
@@ -368,6 +375,7 @@ function _renderSummary(el) {
   }
 
   el.innerHTML = _flightCard(d, { dep, dest, t, o, cruiseFL, block, remaining, crew });
+  el.querySelector('#brief-gate-btn').onclick = _openGate;
   el.querySelector('#crew-box').addEventListener('toggle', e => { _crewOpen = e.target.open; });
   _loadWeather(dep, dest);
   _loadAirportWeather(dep, dest);
@@ -470,7 +478,7 @@ function _flightCard(d, { dep, dest, t, o, cruiseFL, block, remaining, crew }) {
       </div>
       ${side(dest, t.sta, t.staLocal, true)}
     </div>
-    <div class="fp-gates">${gate('dep', 'B3')}${_split ? '' : `<button type="button" class="fp-gatebtn" id="brief-gate-btn" aria-label="Gate Info">${icon('door')}</button>`}${gate('arr', 'A8')}</div>
+    <div class="fp-gates">${gate('dep', 'B3')}<button type="button" class="fp-gatebtn" id="brief-gate-btn" aria-label="Gate Info">${icon('door')}</button>${gate('arr', 'A8')}</div>
 
     <div class="fms">
       ${cell('CI', o.ci != null ? _esc(o.ci) : null, '', 'fms-k')}

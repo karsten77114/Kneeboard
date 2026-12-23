@@ -408,6 +408,7 @@ body {
 .wc-term p { margin: 0; color: var(--text); }
 .wc-term small { font-size: 13px; }
 .wc-cat { display: grid; grid-template-columns: 84px 1fr 1fr; gap: 10px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 15px; }
+.wc-lim { display: grid; grid-template-columns: 1.1fr 1fr 1.5fr; gap: 10px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 15px; line-height: 1.45; }
 .wc-cat-h { padding-top: 0; font-size: 13px; color: var(--text3); }
 .wc-cat b { display: inline-block; padding: 2px 9px; border-radius: 6px; font-size: 13px; color: #14120f; }
 .wc .c-VFR { background: #4ade80; } .wc .c-MVFR { background: #60a5fa; } .wc .c-IFR { background: #f87171; } .wc .c-LIFR { background: #e879f9; }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { unwrap, nearLon, placeLabels } from '../js/views/wx-map.js';
+import { unwrap, nearLon, placeLabels, hitPin } from '../js/views/wx-map.js';
 import { parseRunways, windEnds, windParts } from '../js/runways.js';
 
 const data = JSON.parse(readFileSync(new URL('../assets/runways.json', import.meta.url)));
@@ -55,4 +55,17 @@ test('機場座標與地圖標籤', () => {
   assert.equal(nearLon(121, 200), 121);
   const s = placeLabels([{ x: 100, y: 100 }, { x: 108, y: 102 }, { x: 104, y: 98 }, { x: 101, y: 101 }, { x: 103, y: 103 }]);
   assert.ok(s[0]); assert.ok(s.some(v => v === null));       // 太擠時只留圓點
+});
+
+test('地圖點選：標籤整塊可按，圓點重疊時偏向簡報機場', () => {
+  const spot = { dx: 13, dy: -15, w: 66, h: 30 };
+  const brief = { x: 100, y: 100, items: [{ icao: 'RCTP', solo: true }], spot: { ...spot, dx: -79 } };
+  const near = { x: 120, y: 100, items: [{ icao: 'RCSS' }], spot };
+  const at = (x, y) => hitPin([brief, near], x, y)?.items[0].icao;
+  assert.equal(at(195, 110), 'RCSS');                    // 標籤遠端
+  assert.equal(at(25, 90), 'RCTP');
+  assert.equal(at(110, 100), 'RCTP');                    // 兩點中間
+  assert.equal(at(121, 100), 'RCSS');                    // 正中核准機場
+  assert.equal(at(300, 300), undefined);
+  assert.equal(hitPin([{ ...near, spot: null }], 140, 100)?.items[0].icao, 'RCSS');   // 沒有標籤仍可按圓點附近
 });

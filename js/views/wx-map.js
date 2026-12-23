@@ -45,15 +45,16 @@ function clipSat() {
 export function placeLabels(pts, w = 44, h = 18, gap = 9, view = null) {
   const inside = (x, y) => x >= view.x && x <= view.x + view.w && y >= view.y && y <= view.y + view.h;
   const used = [], hit = r => used.some(u => r.x < u.x + u.w && u.x < r.x + r.w && r.y < u.y + u.h && u.y < r.y + r.h);
-  const dots = pts.map(p => ({ x: p.x - 5, y: p.y - 5, w: 10, h: 10 }));
+  const dots = pts.map(p => ({ x: p.x - 5, y: p.y - 5, w: 10, h: 10 })), size = [w, h];
   return pts.map((p, i) => {
+    const w = p.w || size[0], h = p.h || size[1];
     const spots = [[gap, -h / 2], [-gap - w, -h / 2], [-w / 2, -gap - h], [-w / 2, gap]];
     for (const [dx, dy] of spots) {
       const r = { x: p.x + dx, y: p.y + dy, w, h };
       const onDot = dots.some((d, k) => k !== i && r.x < d.x + d.w && d.x < r.x + r.w && r.y < d.y + d.h && d.y < r.y + r.h);
       if (hit(r) || onDot || (view && inside(p.x, p.y) && !(inside(r.x, r.y) && inside(r.x + w, r.y + h)))) continue;
       used.push(r);
-      return { dx, dy };
+      return { dx, dy, w, h };
     }
     return null;
   });
@@ -67,6 +68,30 @@ export function groupPins(list, gap = 26) {
     if (g) g.items.push(a); else out.push({ x: a.x, y: a.y, items: [a] });
   }
   return out.map(g => ({ ...g, cat: CATS[Math.max(...g.items.map(a => CATS.indexOf(a.cat)))] || null }));
+}
+
+// 點到哪個機場：標籤和圓點都能按，標籤優先；圓點重疊時偏向簡報機場
+export function hitPin(hits, x, y, reach = 28) {
+  let best = null;
+  for (const g of hits) {
+    let d = Math.hypot(g.x - x, g.y - y) - (g.items[0].solo ? 8 : 0);
+    const s = g.spot;
+    if (s) {
+      const l = g.x + s.dx, t = g.y + s.dy, e = Math.hypot(Math.max(l - x, 0, x - l - s.w), Math.max(t - y, 0, y - t - s.h));
+      d = Math.min(d, e ? e + 4 : -30);
+    }
+    if (d < reach && (!best || d < best.d)) best = { d, g };
+  }
+  return best?.g || null;
+}
+
+// 畫面夠大（iPad）：點機場直接在地圖旁顯示完整天氣；手機先給摘要
+const roomy = () => window.matchMedia('(min-width:700px) and (min-height:600px)').matches;
+// 取景時避開右側或下方的天氣面板
+function pad(n) {
+  const card = _box?.querySelector('.wx-map-card.full:not([hidden])'), out = { paddingTopLeft: [n, n], paddingBottomRight: [n, n] };
+  if (card) out.paddingBottomRight = card.offsetWidth < _map.getSize().x * 0.7 ? [card.offsetWidth + n, n] : [n, card.offsetHeight + n];
+  return out;
 }
 
 function build() {
@@ -83,20 +108,15 @@ function build() {
   _map.on('zoomend', drawPins);
   _map.on('zoomend viewreset moveend', clipSat);
   _map.on('click', e => {
-    let best = null;
-    for (const g of _hits) {
-      // 簡報機場與核准機場重疊時，優先選簡報機場
-      const d = Math.hypot(g.x - e.layerPoint.x, g.y - e.layerPoint.y) - (g.items[0].solo ? 8 : 0);
-      if (d < 26 && (!best || d < best.d)) best = { d, g };
-    }
-    if (!best) return pick(null);
-    const items = best.g.items;
-    if (items.length === 1) return pick(items[0].icao);
+    const g = hitPin(_hits, e.layerPoint.x, e.layerPoint.y);
+    if (!g) return pick(null);
+    const items = g.items;
+    if (items.length === 1) { pick(items[0].icao); return reveal(items[0].icao); }
     pick(null);
     const b = L.latLngBounds(items.map(a => a.at));
     _map.fitBounds(b, { padding: [90, 90], maxZoom: Math.max(_map.getZoom() + 2, 7) });
   });
-  new ResizeObserver(() => { if (_state && _el.isConnected && _el.offsetWidth) { _map.invalidateSize({ animate: false }); refit(); } }).observe(_el);
+  new ResizeObserver(() => { if (_state && _el.isConnected && _el.offsetWidth) { _map.invalidateSize({ animate: false }); if (_picked && !_box?.querySelector('.wx-map-card').hidden) pick(_picked); refit(); } }).observe(_el);
 }
 
 const placed = () => {
@@ -115,7 +135,7 @@ function fit() {
   const brief = placed().filter(a => a.brief).map(a => a.at), pts = [..._state.route, ...brief];
   if (!pts.length) pts.push(...placed().map(a => a.at));
   if (!pts.length || !_map.getSize().x) return false;   // 還沒排版完成；有尺寸後由 ResizeObserver 補上
-  _map.fitBounds(L.latLngBounds(pts), { padding: [60, 60], maxZoom: 7, animate: false });
+  _map.fitBounds(L.latLngBounds(pts), { ...pad(60), maxZoom: 7, animate: false });
   drawPins();
   return true;
 }
@@ -123,7 +143,7 @@ function fit() {
 // 放大到備降航路；沒指定就看全部備降
 function fitAltn(icao) {
   const pts = _state.altn.filter(a => !icao || a.icao === icao).flatMap(a => a.at);
-  if (pts.length) _map.fitBounds(L.latLngBounds(pts), { padding: [70, 70], maxZoom: 9, animate: false });
+  if (pts.length) _map.fitBounds(L.latLngBounds(pts), { ...pad(70), maxZoom: 9, animate: false });
 }
 
 function drawPins() {
@@ -134,15 +154,17 @@ function drawPins() {
     const p = _map.latLngToLayerPoint(a.at);
     return { ...a, x: p.x, y: p.y, solo: a.brief || a.icao === _picked };
   });
-  _hits = groupPins(list);
+  const big = roomy(), lab = big ? { w: 66, h: 30 } : { w: 54, h: 26 };
+  for (const [k, v] of [['--lw', `${lab.w}px`], ['--lh', `${lab.h}px`], ['--lf', big ? '17px' : '14px']]) _el.style.setProperty(k, v);
+  _hits = groupPins(list, 30);
   const o = _map.containerPointToLayerPoint([0, 0]), size = _map.getSize();
   // 備降航點放大後才標名稱；同名點（兩條備降共用離場）只畫一次，讓位給機場標籤
   const seen = new Set(list.map(a => a.icao));
   const fixes = _map.getZoom() < 6.5 ? [] : _state.altn.flatMap(a => a.at.map((ll, i) => ({ ll, name: a.points[i][2] }))).filter(f => /^[A-Z]{3,5}$/.test(f.name) && !seen.has(f.name) && seen.add(f.name))
-    .map(f => { const p = _map.latLngToLayerPoint(f.ll); return { ...f, x: p.x, y: p.y }; });
-  const spots = placeLabels([..._hits, ...fixes], 44, 18, 9, { x: o.x, y: o.y, w: size.x, h: size.y });
+    .map(f => { const p = _map.latLngToLayerPoint(f.ll); return { ...f, x: p.x, y: p.y, w: 48, h: 20 }; });
+  const spots = placeLabels([..._hits, ...fixes], lab.w, lab.h, 13, { x: o.x, y: o.y, w: size.x, h: size.y });
   _hits.forEach((g, i) => {
-    const a = g.items[0], n = g.items.length, s = n === 1 && spots[i], on = a.icao === _picked;
+    const a = g.items[0], n = g.items.length, s = g.spot = n === 1 ? spots[i] : null, on = a.icao === _picked;
     const cls = `wx-pin${on ? ' on' : ''}${a.brief ? ' brief' : ''}${n > 1 ? ' many' : ''}`;
     const label = s ? `<b style="left:${s.dx}px;top:${s.dy}px">${a.icao}</b>` : '';
     L.marker(n > 1 ? _map.layerPointToLatLng([g.x, g.y]) : a.at, { interactive: false, keyboard: false, zIndexOffset: on ? 900 : a.brief ? 500 - i : -i,
@@ -167,9 +189,23 @@ function pick(icao) {
   if (!card) return;
   card.hidden = !icao;
   if (!icao) return;
+  const full = roomy();
+  if (card.classList.toggle('full', full) !== !!card.querySelector('.wx-map-x')) card.innerHTML = full ? '<button type="button" class="acct-x wx-map-x" aria-label="關閉天氣">✕</button><div class="wx-map-detail"></div>' : '';
+  if (full) {
+    card.querySelector('.wx-map-x').onclick = () => pick(null);
+    _state.detail(card.querySelector('.wx-map-detail'), icao);
+    return;
+  }
   card.innerHTML = `${_state.summary(icao)}<button type="button" class="wx-map-open">查看天氣</button>`;
   card.querySelector('.wx-map-open').onclick = () => { _box.close(); _state.onOpen(icao); };
 }
+
+// 點選後若機場被面板蓋住，把地圖移到看得到的位置
+function reveal(icao) {
+  const a = placed().find(x => x.icao === icao);
+  if (a && _box.querySelector('.wx-map-card.full')) _map.panInside(a.at, pad(100));
+}
+export function showAltnRoute(icao) { _focus = icao; fitAltn(icao); }
 
 const hhmm = ms => new Date(ms).toISOString().slice(11, 16).replace(':', '') + 'Z';
 
@@ -238,7 +274,7 @@ function apply(state) {
   if (line.length > 1) L.polyline(line, { color: '#e8e6e1', weight: 2, opacity: 0.75, interactive: false }).addTo(_route);
 }
 
-// state：{ key, title, note, airports:[{icao,role,ll,cat,brief}], routePoints, altn:[{icao,points,main}], focusAltn, active, summary(icao), onOpen(icao) }
+// state：{ key, title, note, airports:[{icao,role,ll,cat,brief}], routePoints, altn:[{icao,points,main}], focusAltn, active, summary(icao), detail(el, icao), onOpen(icao) }
 export function openWxMap(state) {
   if (typeof L === 'undefined') { showToast('地圖元件尚未載入', true); return; }
   document.querySelector('dialog.wc')?.remove();
