@@ -71,6 +71,15 @@
 .aw-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px,1fr)); gap: 8px 10px; padding: 4px 12px 10px; }
 .aw-cells small { display: block; font-size: 11px; color: var(--text2); }
 .aw-cells b { font-family: var(--mono); font-size: 14px; white-space: nowrap; }
+.aw-note-btn { position: relative; float: right; padding: 0 2px; border: 0; background: none; color: var(--gold); font-size: 12px; font-weight: 600; line-height: 1.4; font-family: inherit; letter-spacing: 0; cursor: pointer; }
+.aw-note-btn::before { content: '▸ '; } .aw-note-btn[aria-expanded=true]::before { content: '▾ '; }
+.aw-note-btn::after { content: ''; position: absolute; inset: -14px -12px -14px -24px; }   /* 點按範圍 44 px 以上，不佔版面 */
+.aw-notes { margin: 0 12px 10px; }
+.aw-notes[hidden] { display: none; }
+.aw-notes > div { display: grid; grid-template-columns: minmax(92px, 34%) 1fr; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); font-size: 14px; line-height: 1.45; }
+.aw-notes b { font: 600 13px/1.5 var(--mono); color: var(--text2); overflow-wrap: anywhere; }
+.aw-notes .warn span { color: #fbbf24; font-weight: 600; }
+.aw-notes .unk { color: var(--text3); }
 .aw-warn { margin: 0 12px 10px; padding: 6px 10px; border-radius: 7px; background: rgba(245,158,11,.13); color: #fbbf24; font-size: 13px; font-weight: 600; }
 
 /* ── TAF 時間軸 ── */

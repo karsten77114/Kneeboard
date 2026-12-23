@@ -6,6 +6,7 @@ import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel, atisAg
 
 import { WORKER, workerFetch } from '../services/access.js';
 import { decodeMetar, metarCat, watchItems, visText, windText, ceilText } from '../taf.js';
+import { decodeRmk, isUS, tafNotes } from '../rmk.js';
 import { flightTimes } from '../notam-time.js';
 import { tafLineHtml, bindTafLine, flightWindow } from './taf-line.js';
 import { loadRunways, airportLatLon, runwayHtml, bindRunways, runwaysReady } from '../runways.js';
@@ -408,6 +409,7 @@ function _awCard(icao, role) {
   const cell = (label, val) => `<div><small>${label}</small><b>${val}</b></div>`;
   const cells = m ? `<div class="aw-cells">${cell('風', windText(m.wind))}${cell('雲幕', ceilText(m))}${cell('能見度', visText(m.vis))}${cell('溫度／露點', m.temp == null ? '—' : `${m.temp}／${m.dew ?? '—'}`)}${cell('QNH', m.qnh || '—')}</div>
     ${warn.length ? `<div class="aw-warn">注意：${warn.map(_escHtml).join('・')}</div>` : ''}` : '';
+  const us = isUS(icao), rmk = us ? decodeRmk(c.metar) : [], tn = us ? tafNotes(c.taf) : [], rk = `${icao}|RMK`, tk = `${icao}|TAF`;
   const line = c.taf ? tafLineHtml(icao, c.taf, c.fetchedAt, win) : '';
 
   return `
@@ -422,12 +424,18 @@ function _awCard(icao, role) {
         ${offline}
         ${_altnHtml(icao)}
         ${cells}
-        <div class="aw-sec">METAR</div>
+        <div class="aw-sec">METAR${_notesBtn(rk, rmk)}</div>
         <div class="aw-raw">${colorizeWx(_stripWxType(c.metar) || '—')}</div>
-        ${tafFormatted ? `<div class="aw-sec">TAF</div>${line}<div class="aw-raw aw-taf">${colorizeWx(_stripWxType(tafFormatted))}</div>` : ''}
+        ${_notesList(rk, rmk)}
+        ${tafFormatted ? `<div class="aw-sec">TAF${_notesBtn(tk, tn)}</div>${line}<div class="aw-raw aw-taf">${colorizeWx(_stripWxType(tafFormatted))}</div>${_notesList(tk, tn)}` : ''}
       </div>
     </div>`;
 }
+
+// 美式寫法翻譯：預設完全收起，按標題旁的「說明」才展開；認不得的標「未解讀」
+const _notesOpen = new Set();
+const _notesBtn = (key, items) => (items.length ? `<button type="button" class="aw-note-btn" data-notes="${key}" aria-expanded="${_notesOpen.has(key)}">說明</button>` : '');
+const _notesList = (key, items) => (items.length ? `<div class="aw-notes" data-notes-for="${key}" ${_notesOpen.has(key) ? '' : 'hidden'}>${items.map(x => `<div${x.warn ? ' class="warn"' : ''}><b>${_escHtml(x.code)}</b><span${x.text === null ? ' class="unk"' : ''}>${x.text === null ? '未解讀' : _escHtml(x.text)}</span></div>`).join('')}</div>` : '');
 
 // 備降航路（OFP）：距離、時間、高度、油量與航路
 function _altnHtml(icao) {
@@ -523,6 +531,14 @@ function _bindCard(root, icao) {
   const wx = store.wxData[icao];
   if (wx?.taf) bindTafLine(root, wx.taf, wx.fetchedAt);
   bindRunways(root, () => { const raw = store.wxData[icao]?.metar; return raw ? decodeMetar(raw).wind : null; });
+  root.querySelectorAll('[data-notes]').forEach(b => {
+    b.onclick = () => {
+      const key = b.dataset.notes, on = !_notesOpen.has(key);
+      _notesOpen[on ? 'add' : 'delete'](key);
+      b.setAttribute('aria-expanded', on);
+      root.querySelector(`[data-notes-for="${key}"]`).hidden = !on;
+    };
+  });
   root.querySelector('.aw-atis')?.addEventListener('click', () => _openAtis(icao));
   root.querySelector('.aw-btns .aw-refr')?.addEventListener('click', () => {
     showToast(`更新 ${icao}…`);

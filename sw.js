@@ -1,4 +1,4 @@
-const CACHE = 'kneeboard-v82'; // 升版時同步更新 js/utils.js 的 APP_VERSION
+const CACHE = 'kneeboard-v83'; // 升版時同步更新 js/utils.js 的 APP_VERSION
 const PRECACHE = [
   './',
   './index.html',
@@ -21,6 +21,7 @@ const PRECACHE = [
   './js/elb-format.js',
   './js/cabin-text.js',
   './js/taf.js',
+  './js/rmk.js',
   './js/wx-codes.js',
   './js/runways.js',
   './js/opspecs.js',
