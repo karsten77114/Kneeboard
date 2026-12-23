@@ -4,9 +4,9 @@ import * as FlightCrew from './views/flightcrew.js';
 import * as Roster     from './views/roster.js';  // 保留 storage helpers（savePairing / getRoster）
 import * as PA         from './views/pa.js';
 import * as Tools      from './views/tools.js';
-import * as Settings   from './views/settings.js';
+import { openPasscode } from './views/account-card.js';
 import { fetchBriefing, getCachedBriefing, ensureLido, restoreSessions, preloadMetarForFlight, preloadElbForFlight } from './services/api.js';
-import { showToast, todayStr, toICAO, ageLabel, APP_VERSION, nightMode, setNightMode } from './utils.js';
+import { showToast, todayStr, toICAO, ageLabel, APP_VERSION } from './utils.js';
 import { icon } from './icons.js';
 import storage from './services/storage.js';
 
@@ -17,7 +17,6 @@ const TABS = [
   { id: 'flightcrew', label: 'Flight Crew',  icon: 'plane', mod: FlightCrew },
   { id: 'pa',         label: 'PA',           icon: 'mic', mod: PA         },
   { id: 'tools',      label: 'Tools',        icon: 'wrench', mod: Tools      },
-  { id: 'settings',   label: '設定',          icon: 'sliders', mod: Settings   },
 ];
 
 let activeTabId    = 'home';
@@ -41,8 +40,9 @@ function init() {
   // 但舊使用者 localStorage 可能仍殘留含明文密碼的 kb_pegasys_creds。
   storage.remove('pegasys_creds');
 
-  // Sunlight 模式已移除，清掉舊裝置殘留的設定
+  // Sunlight 模式與夜間降亮已移除，清掉舊裝置殘留的設定
   storage.remove('sunlight_mode');
+  storage.remove('night');
 
   // 事件委派綁在 topbar 上：topbar 每次 store emit 會重繪 innerHTML，
   // 委派綁定於容器本身，重繪後仍有效（無需隨每次 _renderTopBar 重掛）。
@@ -50,7 +50,9 @@ function init() {
     if (e.target.closest('#version-btn')) location.assign(new URL('update.html', document.baseURI));
   });
 
-  setNightMode(nightMode());
+  // 後端要求通行碼時自動跳出；關掉後不再打擾，可點首頁的「需要通行碼」再開
+  window.addEventListener('kb-passcode', openPasscode, { once: true });
+
   _ensureSubbar();
   _buildTabBar();
   _buildSidebar();
@@ -278,7 +280,7 @@ function _topbarRight() {
   </div>`;
 }
 
-// 查詢面板（查詢列、航段切換、夜間降亮）只在需要時展開，把畫面讓給內容
+// 查詢面板（查詢列、航段切換）只在需要時展開，把畫面讓給內容
 function _setSearchOpen(open) {
   _sbOpen = open;
   _renderTopBar();
@@ -484,7 +486,6 @@ function _renderSearchBar() {
         <button class="sb-nav-btn" id="sb-next" aria-label="後一天">›</button>
         <button class="btn btn-ghost btn-sm" id="sb-btn"
                 style="height:44px;padding:0 12px;font-size:13px;white-space:nowrap">查詢</button>
-        <button type="button" class="sb-nav-btn sb-night" id="sb-night" aria-label="夜間降亮" aria-pressed="${nightMode()}">${icon('moon')}</button>
       </div>`;
   } else {
     // No flight — show prominent search with date picker
@@ -518,11 +519,6 @@ function _renderSearchBar() {
 
   dateInput?.addEventListener('change', () => {
     _sbDate = dateInput.value.replace(/-/g, '');
-  });
-
-  searchbarEl.querySelector('#sb-night')?.addEventListener('click', e => {
-    setNightMode(!nightMode());
-    e.currentTarget.setAttribute('aria-pressed', String(nightMode()));
   });
 
   prevBtn?.addEventListener('click', () => _shiftSbDate(-1));

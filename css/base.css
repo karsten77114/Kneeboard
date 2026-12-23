@@ -368,7 +368,63 @@ body {
 }
 .nd-rawid { display: block; color: var(--gold); }
 
-/* ── 夜間降亮：純黑底、暖色文字，再疊一層暗幕（圖片、地圖、外嵌頁一起變暗）── */
-html.night { --bg: #000; --bg-base: #0b0a09; --surface: #12100e; --card: #1b1815; --text: #eed9b4; --text2: #c4ae89; --text3: #a6916f; --green: #7fc795; --red: #e8776f; --blue: #8fb1d8; }
-html.night body { background-image: none; }
-html.night::after { content: ''; position: fixed; inset: 0; background: rgba(0,0,0,.35); pointer-events: none; z-index: 10000; }
+/* ── 帳密／通行碼小卡 ── */
+.acct { margin: 14vh auto auto; width: min(340px, calc(100vw - 32px)); padding: 16px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 12px 48px rgba(0,0,0,.6); }
+.acct::backdrop { background: rgba(0,0,0,.6); }
+.acct form { display: flex; flex-direction: column; gap: 10px; }
+.acct header { display: flex; align-items: center; justify-content: space-between; }
+.acct h2 { font-size: 17px; }
+.acct-x { width: 44px; height: 44px; margin: -8px -8px -8px 0; border: 0; background: none; color: var(--text2); font-size: 16px; cursor: pointer; }
+.acct .input { width: 100%; min-height: 46px; font-size: 16px; }
+.acct-btns { display: flex; gap: 8px; }
+.acct-btns .btn { flex: 1; min-height: 46px; justify-content: center; }
+.acct-msg { font-size: 13px; line-height: 1.6; color: var(--amber); }
+.acct-msg:empty { display: none; }
+.acct :disabled { opacity: .5; }
+
+/* ── 氣象電碼速查 ── */
+.wc { margin: auto; width: min(860px, calc(100vw - 24px)); height: min(84dvh, 900px); padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text); overflow: hidden; }
+.wc[open] { display: flex; flex-direction: column; }
+.wc::backdrop { background: rgba(0,0,0,.6); }
+.wc header { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.wc header .input { flex: 1; min-height: 44px; font-size: 16px; }
+.wc header .acct-x { margin: 0; }
+.wc-body { flex: 1; overflow-y: auto; padding: 14px; }
+.wc-codes { width: min(1080px, calc(100vw - 24px)); height: min(92dvh, 1100px); }
+.wc nav { display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.wc nav button { flex: 1; min-height: 44px; padding: 0 4px; border: 0; border-radius: 10px; background: none; color: var(--text2); font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.wc nav button.on { background: rgba(255,255,255,.1); color: var(--text); }
+.wc nav button:disabled { opacity: .35; }
+.wc-card { margin-bottom: 14px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.wc-card small { display: block; font-size: 12.5px; font-weight: 400; line-height: 1.45; color: var(--text3); }
+.wc-card h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 0 0 10px; font-size: 18px; color: var(--text); }
+.wc-card h4 { margin: 20px 0 0; padding-bottom: 6px; border-bottom: 2px solid var(--text3); font-size: 14px; color: var(--text); }
+.wc-card h3 + h4, .wc-table h4 { margin-top: 0; }
+.wc-table { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 18px 16px; }
+.wc-row { display: grid; grid-template-columns: 38px 1fr; align-items: baseline; padding: 6px 0; font-size: 15px; line-height: 1.4; }
+.wc-row b, .wc-term b, .wc-cat b, .wc-decoded b { font-family: 'JetBrains Mono','SF Mono',monospace; }
+.wc-term { display: grid; grid-template-columns: 150px 1fr; gap: 14px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 15px; line-height: 1.55; }
+.wc-term b { font-size: 14px; overflow-wrap: anywhere; }
+.wc-term p { margin: 0; color: var(--text); }
+.wc-term small { font-size: 13px; }
+.wc-cat { display: grid; grid-template-columns: 84px 1fr 1fr; gap: 10px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 15px; }
+.wc-cat-h { padding-top: 0; font-size: 13px; color: var(--text3); }
+.wc-cat b { display: inline-block; padding: 2px 9px; border-radius: 6px; font-size: 13px; color: #14120f; }
+.wc .c-VFR { background: #4ade80; } .wc .c-MVFR { background: #60a5fa; } .wc .c-IFR { background: #f87171; } .wc .c-LIFR { background: #e879f9; }
+.wc-note { margin: 10px 0 0; font-size: 13px; line-height: 1.6; color: var(--text2); }
+.wc-syms { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); column-gap: 18px; }
+.wc-syms > div { display: grid; grid-template-columns: 72px 1fr; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 15px; line-height: 1.35; }
+.wc-syms svg { width: 72px; height: 45px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.wc-syms svg .f { fill: currentColor; stroke-width: 1; }
+.wc-syms svg text { fill: currentColor; stroke: none; text-anchor: middle; font-family: 'JetBrains Mono','SF Mono',monospace; font-weight: 700; }
+.wc-card .wc-hint { margin-top: 2px; color: var(--text2); }
+@media (max-width: 600px) {
+  .wc-body { padding: 10px; }
+  .wc-card { padding: 12px; }
+  .wc-table { grid-template-columns: 1fr 1fr; }
+  .wc-term { grid-template-columns: 1fr; gap: 2px; }
+}
+.wc-decoded { display: flex; gap: 14px; align-items: baseline; margin-bottom: 16px; padding: 12px 14px; border-radius: 10px; background: rgba(196,154,60,.14); font-size: 17px; font-weight: 700; }
+.wc-none { padding: 24px 0; text-align: center; color: var(--text2); }
+.wc-sheet { height: auto; max-height: min(84dvh, 900px); }
+.wc header h2 { flex: 1; margin: 0; font-size: 17px; }

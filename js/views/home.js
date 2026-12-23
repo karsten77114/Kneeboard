@@ -1,7 +1,8 @@
 import store from '../store.js';
 import storage from '../services/storage.js';
-import { elbLogin, restoreSessions } from '../services/api.js';
-import { showToast, toICAO, formatDateDisplay } from '../utils.js';
+import { restoreSessions } from '../services/api.js';
+import { openAccount, SERVICE_NAME } from './account-card.js';
+import { toICAO, formatDateDisplay } from '../utils.js';
 import { mountNoticeBoard } from './notice-board.js';
 import * as Roster from './roster.js';  // getCurrentPairing / estimateLegArrivalUTC
 
@@ -36,16 +37,9 @@ export function mount(container) {
 
       <!-- ② 連線狀態細條 -->
       <div class="conn-strip" id="conn-strip">
-        <div class="conn-item" id="conn-lido">
-          <span class="dot dot-grey" id="dot-lido"></span>
-          <span class="conn-lbl">LIDO</span><span class="conn-st" id="status-lido"></span>
-          <button class="btn btn-ghost btn-sm hidden conn-retry" id="btn-lido-retry">重連</button>
-        </div>
-        <div class="conn-item" id="conn-elb">
-          <span class="dot dot-grey" id="dot-elb"></span>
-          <span class="conn-lbl">ELB</span><span class="conn-st" id="status-elb"></span>
-          <button class="btn btn-ghost btn-sm hidden conn-retry" id="btn-elb-retry">重連</button>
-        </div>
+        ${['lido', 'elb'].map(k => `<button type="button" class="conn-item" id="conn-${k}" data-service="${k}">
+          <span class="dot dot-grey" id="dot-${k}"></span><span class="conn-lbl">${SERVICE_NAME[k]}</span><span class="conn-st" id="status-${k}"></span>
+        </button>`).join('')}
       </div>
 
       <!-- ③ Notice Board -->
@@ -185,7 +179,6 @@ function _updateDot(system) {
   const { status } = store.auth[system];
   const dot  = document.getElementById(`dot-${system}`);
   const txt  = document.getElementById(`status-${system}`);
-  const btn  = document.getElementById(`btn-${system}-retry`);
   if (!dot) return;
 
   const map = {
@@ -199,37 +192,13 @@ function _updateDot(system) {
   const m = map[status] || map.idle;
   dot.className = `dot ${m.cls}`;
   if (txt) txt.textContent = m.label;
-  // 只有失敗時才顯示重連按鈕
-  if (btn) btn.classList.toggle('hidden', status !== 'error');
 }
 
 function _initAuth() {
-  // 重新連線按鈕
-  document.getElementById('btn-lido-retry').onclick = () => _autoConnect('lido');
-  document.getElementById('btn-elb-retry').onclick  = () => _autoConnect('elb');
+  document.querySelectorAll('.conn-item').forEach(b => { b.onclick = () => openAccount(b.dataset.service); });
 
   // 從 localStorage 還原 token，並在背景驗證 / 自動登入
   restoreSessions();
-}
-
-async function _autoConnect(system) {
-  store.setAuth(system, { status: 'connecting' });
-  try {
-    if (system === 'lido') {
-      const { lidoLogin: login } = await import('../services/api.js');
-      const token = await login();
-      storage.saveLidoToken(token);
-      store.setAuth('lido', { token, status: 'ok' });
-    } else {
-      const token = await elbLogin();
-      storage.saveELBToken(token);
-      store.setAuth('elb', { token, status: 'ok' });
-    }
-    showToast(`${system.toUpperCase()} 已重新連線`);
-  } catch (e) {
-    store.setAuth(system, { status: e.passcode ? 'passcode' : e.offline ? 'offline' : 'error' });
-    showToast(`${system.toUpperCase()} 連線失敗：${e.message}`, true);
-  }
 }
 
 // ── PIREPS ────────────────────────────────────────────────────────
@@ -295,10 +264,9 @@ function _applyStyles() {
       display: flex; align-items: center; gap: 18px;
       min-height: 36px; padding: 2px; margin-bottom: 14px;
     }
-    .conn-item { display: flex; align-items: center; gap: 6px; }
+    .conn-item { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
     .conn-lbl  { font-size: 12px; font-weight: 600; letter-spacing: .3px; color: var(--text2); }
     .conn-st { font-size: 12px; color: var(--text2); }
-    .conn-retry { font-size: 12px; padding: 0 10px; margin-left: 2px; }
 
     /* ── ① 今日航班卡 ── */
     .tf-card { margin-bottom: 14px; }

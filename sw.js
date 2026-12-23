@@ -1,4 +1,4 @@
-const CACHE = 'kneeboard-v80'; // 升版時同步更新 js/utils.js 的 APP_VERSION
+const CACHE = 'kneeboard-v81'; // 升版時同步更新 js/utils.js 的 APP_VERSION
 const PRECACHE = [
   './',
   './index.html',
@@ -21,6 +21,11 @@ const PRECACHE = [
   './js/elb-format.js',
   './js/cabin-text.js',
   './js/taf.js',
+  './js/wx-codes.js',
+  './js/runways.js',
+  './js/opspecs.js',
+  './js/views/wx-map.js',
+  './js/notam-search.js',
   './js/hot.js',
   './js/hot-data.js',
   './js/notam-parse.js',
@@ -43,9 +48,10 @@ const PRECACHE = [
   './js/views/taf-line.js',
   './js/views/hot.js',
   './js/views/tools.js',
-  './js/views/settings.js',
-  './css/settings.css',
+  './js/views/account-card.js',
+  './js/views/wx-codes-card.js',
   './assets/airports.json',
+  './assets/runways.json',
   './manifest.json',
   './update.html',
 ];
@@ -111,6 +117,9 @@ self.addEventListener('fetch', e => {
     );
     return;
   }
+
+  // 其他網站的資料（天氣圖清單、雷達、航機位置）不經快取，避免先看到舊的
+  if (url.origin !== self.location.origin) return;
 
   // Stale-while-revalidate：先回傳快取（快），同時背景更新快取（保持最新）
   // 下次開啟頁面就是新版，並透過 SW_UPDATED 訊息提示使用者

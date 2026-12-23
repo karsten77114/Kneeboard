@@ -1,31 +1,26 @@
 // Flight Crew > Weather
 import store from '../store.js';
 import storage from '../services/storage.js';
-import { fetchAtis, preloadMetarForFlight, requestJson } from '../services/api.js';
-import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel } from '../utils.js';
+import { fetchAtis, fetchMetars, preloadMetarForFlight, requestJson } from '../services/api.js';
+import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel, atisAge, mainAltn, altnList, hhmm } from '../utils.js';
 
 import { WORKER, workerFetch } from '../services/access.js';
 import { decodeMetar, metarCat, watchItems, visText, windText, ceilText } from '../taf.js';
 import { flightTimes } from '../notam-time.js';
 import { tafLineHtml, bindTafLine, flightWindow } from './taf-line.js';
+import { loadRunways, airportLatLon, runwayHtml, bindRunways, runwaysReady } from '../runways.js';
+import { alongRoute, codeText, fleetAirports, fleetName, fleetOf, loadOpspecs, mainRoute, opspecs, sortByRoute } from '../opspecs.js';
+import { openWxMap, updateWxMap, wxMapOpen } from './wx-map.js';
+import { openWxCodes } from './wx-codes-card.js';
 import { icon } from '../icons.js';
 
 // ── Navigation model ─────────────────────────────────────────────
-// Weather = vertical dashboard (default). Tap a tool card to open its full
-// subpage (existing renderers, reused verbatim); a back bar returns to the
-// dashboard. _wxView: 'dashboard' | subpage id.
-const _WX_TOOLS = [
-  { id: 'atis',   icon: 'radio', label: 'D-ATIS' },
-  { id: 'chart',  icon: 'map', label: 'OFP Charts' },
-  { id: 'wni',    icon: 'globe', label: 'WNI' },
-  { id: 'sigwx',  icon: 'storm', label: 'SIGWX / TC' },
-  { id: 'turbli', icon: 'wind', label: 'Turbli' },
-  { id: 'cold',   icon: 'thermo', label: 'Cold Temp' },
+// 頂端切換列固定顯示，任一子頁一按就到，不必先返回。_wxView 為目前子頁。
+const _WX_VIEWS = [
+  { id: 'metar', icon: 'cloud',  label: 'METAR' },
+  { id: 'chart', icon: 'map',    label: 'Charts' },
+  { id: 'cold',  icon: 'thermo', label: 'Cold' },
 ];
-const _SUBPAGE_TITLES = {
-  atis: 'D-ATIS', chart: 'OFP Charts', wni: 'WNI',
-  sigwx: 'SIGWX / TC', turbli: 'Turbli', cold: 'Cold Temp',
-};
 
 // ── Chart state ──────────────────────────────────────────────────
 let _chartsData  = null;
@@ -38,8 +33,9 @@ let _atisCache   = {};
 const _atisPending = new Set();
 let _atisShown   = null;
 
-let _wxView          = 'dashboard';  // 'dashboard' | subpage id
-let _metarActiveIcao = null;   // active airport in METAR sub-tab
+let _wxView          = 'metar';
+let _flightKey       = null;   // 換航班時重設選取的機場
+let _metarActiveIcao = null;   // 目前選取的機場，METAR、D-ATIS 與地圖共用
 
 // ── Helpers ──────────────────────────────────────────────────────
 
@@ -58,8 +54,7 @@ function _airports() {
   if (b) {
     add(b.dep,  'DEP');
     add(b.dest, 'DEST');
-    const altn = b.ofp?.altnApt || b.ofp?.altn || b.altn || b.alternate || null;
-    add(altn, 'ALTN');
+    altnList(b).forEach(a => add(a.icao, a.role));   // ALTN、ALT2、ALT3…
     for (const a of (b.wxAirports || [])) add(a, 'WX');
   } else if (f) {
     add(f.dep,  'DEP');
@@ -68,43 +63,19 @@ function _airports() {
   return list;
 }
 
-// ── NATO Military colour coding ───────────────────────────────────
-// VIS thresholds (metres): BLU≥8000 / WHT≥5000 / GRN≥3700 / YLO≥1600 / AMB≥800 / RED<800
-// CEL thresholds (feet):   BLU≥2500 / WHT≥1500 / GRN≥700  / YLO≥300  / AMB≥200 / RED<200
-function _natoVis(m)  {
-  if (m >= 8000) return 'nato-blu';
-  if (m >= 5000) return 'nato-wht';
-  if (m >= 3700) return 'nato-grn';
-  if (m >= 1600) return 'nato-ylo';
-  if (m >= 800)  return 'nato-amb';
-  return 'nato-red';
-}
-function _natoCeil(ft) {
-  if (ft >= 2500) return 'nato-blu';
-  if (ft >= 1500) return 'nato-wht';
-  if (ft >= 700)  return 'nato-grn';
-  if (ft >= 300)  return 'nato-ylo';
-  if (ft >= 200)  return 'nato-amb';
-  return 'nato-red';
-}
-function _colorizeWX(raw) {
+// ── 電報內文著色：只標出使分類變差的能見度與雲幕，顏色與 VFR／MVFR／IFR／LIFR 完全相同 ──
+const _catSpan = (i, m) => (i ? `<span class="wx-${['', 'mvfr', 'ifr', 'lifr'][i]}">${m}</span>` : m);
+const _visCat  = m => (m < 1609 ? 3 : m < 4828 ? 2 : m <= 8047 ? 1 : 0);
+const _ceilCat = ft => (ft < 500 ? 3 : ft < 1000 ? 2 : ft <= 3000 ? 1 : 0);
+export function colorizeWx(raw) {
   if (!raw) return '';
-  let t = raw.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  // CAVOK / NSC / SKC / CLR → BLU
-  t = t.replace(/\bCAVOK\b/g, '<span class="nato-blu">CAVOK</span>');
-  t = t.replace(/\b(NSC|NCD|SKC|CLR)\b/g, m => `<span class="nato-blu">${m}</span>`);
-  // SCT | BKN | OVC | VV → colored by ceiling height
-  t = t.replace(/\b(SCT|BKN|OVC|VV)(\d{3})(CB|TCU)?\b/g, (m, cov, hund, type) => {
-    const cls = _natoCeil(parseInt(hund) * 100);
-    return `<span class="${cls}">${m}</span>`;
-  });
-  // Metric visibility 4-digit ≤9999
-  t = t.replace(/(?<!\/)(\b\d{4}\b)(?!\/)/g, m => {
-    const v = parseInt(m);
-    if (v > 9999) return m;
-    return `<span class="${_natoVis(v === 9999 ? 10000 : v)}">${m}</span>`;
-  });
-  return t;
+  const esc = raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const [, body, rmk] = esc.match(/^([\s\S]*?)(\bRMK\b[\s\S]*)?$/);
+  return body
+    .replace(/\b(BKN|OVC|VV)(\d{3})(CB|TCU)?\b/g, (m, c, h) => _catSpan(_ceilCat(h * 100), m))
+    // 美式哩數（1 1/2SM、M1/4SM、P6SM）與公制四位數能見度
+    .replace(/(?<![\w/])([MP]?)(?:(\d+) )?(\d+)(?:\/(\d+))?SM\b/g, (m, pre, whole, a, b) => _catSpan(_visCat(((+whole || 0) + (b ? a / b : +a)) * 1609.344 - (pre === 'M' ? 1 : 0)), m))
+    .replace(/(?<![\w/])\d{4}(?![\w/])/g, m => _catSpan(_visCat(+m === 9999 ? 10000 : +m), m)) + (rmk || '');
 }
 function _formatTAF(raw) {
   if (!raw) return raw;
@@ -140,9 +111,37 @@ function _applyStyles() {
     .aw-lifr .aw-stripe { background:#e879f9; }
     .aw-unkn .aw-stripe { background:var(--border); }
     .aw-header { display:flex; align-items:center; gap:8px; padding:10px 12px 6px; flex-wrap:wrap; }
+    .aw-btns { display:flex; gap:6px; margin-left:auto; }
+    .aw-id > div:first-child { display:flex; align-items:center; gap:6px; }
+    .aw-pass { margin-top:2px; font-size:12px; color:var(--text2); }
+    .aw-seen { margin-top:4px; font:12px 'JetBrains Mono','SF Mono',monospace; color:var(--text2); }
+    .aw-btns .aw-refr { margin-left:0; }
+    .aw-atis { min-height:44px; padding:0 10px; border:1px solid var(--border); border-radius:8px; background:none; color:var(--gold); font-size:13px; font-weight:700; font-family:inherit; cursor:pointer; }
+    .aw-card { container-type:inline-size; }
+    .aw-rwy { display:flex; align-items:center; gap:10px; flex:1 1 0; min-width:0; }
+    @container (max-width:470px) { .aw-rwy { order:9; flex-basis:100%; } }
+    .aw-rwy svg { width:72px; height:72px; margin:-4px 0; flex-shrink:0; fill:none; stroke-linecap:round; }
+    .rw-ring { fill:rgba(255,255,255,.025); stroke:var(--border); stroke-width:2; }
+    .rw-tick { stroke:var(--text3); stroke-width:2.5; }
+    .rw { stroke:#5d5b56; stroke-width:9; stroke-linecap:butt; }
+    .rw-c { stroke:#a9a69e; stroke-width:1.2; stroke-dasharray:5 4; stroke-linecap:butt; }
+    .rw-on { stroke:#f4f2ec; stroke-width:9; stroke-linecap:butt; }
+    .rw-tip { fill:#f4f2ec; }
+    .rw-wind { fill:#b9b6ae; }
+    .rwy-side { flex:1; min-width:0; }
+    .rwy-info { display:flex; flex-wrap:wrap; align-items:center; gap:0 12px; min-height:26px; }
+    .rwy-info em { font-style:normal; font-size:12px; color:var(--text2); }
+    .rwy-v { font:800 16px 'JetBrains Mono','SF Mono',monospace; color:var(--text); }
+    .rwy-v i { margin-right:4px; font-style:normal; font-size:13px; color:var(--text2); }
+    .rwy-v small { margin-left:4px; font-size:12px; color:var(--amber); }
+    .rwy-auto { min-height:26px; padding:0 8px; border:1px solid var(--border); border-radius:7px; background:none; color:var(--text2); font-size:12px; font-family:inherit; cursor:pointer; }
+    .rwy-chips { display:flex; flex-wrap:wrap; gap:0 12px; margin-left:-5px; color:var(--text3); }
+    .rwy-chips span { white-space:nowrap; }
+    .rwy-chips button { min-height:34px; padding:0 5px; border:0; border-radius:6px; background:none; color:var(--text2); font:600 14px 'JetBrains Mono','SF Mono',monospace; cursor:pointer; }
+    .rwy-chips [aria-pressed=true] { color:#fff; font-weight:800; text-decoration:underline; text-underline-offset:4px; }
     .aw-icao   { font-size:17px; font-weight:800; font-family:'SF Mono',ui-monospace,monospace; letter-spacing:.5px; }
     .aw-role   { font-size:11px; font-weight:700; letter-spacing:.6px; padding:2px 6px; border-radius:4px; background:rgba(255,255,255,.08); color:var(--text2); }
-    .aw-fc-badge { font-size:12px; font-weight:700; letter-spacing:.5px; padding:2px 7px; border-radius:4px; margin-left:auto; }
+    .aw-fc-badge { font-size:12px; font-weight:700; letter-spacing:.5px; padding:2px 7px; border-radius:4px; }
     .aw-vfr  .aw-fc-badge { background:rgba(74,222,128,.18); color:#4ade80; }
     .aw-mvfr .aw-fc-badge { background:rgba(96,165,250,.18); color:#60a5fa; }
     .aw-ifr  .aw-fc-badge { background:rgba(248,113,113,.18); color:#f87171; }
@@ -156,13 +155,32 @@ function _applyStyles() {
                 min-width:44px; min-height:44px; display:inline-flex; align-items:center; justify-content:center; }
     .aw-loading-dot { display:inline-block; width:10px; height:10px; border:2px solid var(--border); border-top-color:var(--text3); border-radius:50%; animation:spin .8s linear infinite; }
 
-    /* ── NATO colours ── */
-    .nato-blu { color:#60a5fa; }
-    .nato-wht { color:#e2e8f0; }
-    .nato-grn { color:#4ade80; }
-    .nato-ylo { color:#fbbf24; }
-    .nato-amb { color:#fb923c; }
-    .nato-red { color:#f87171; font-weight:600; }
+    .wx-mvfr { color:#60a5fa; } .wx-ifr { color:#f87171; font-weight:700; } .wx-lifr { color:#e879f9; font-weight:700; }
+
+    /* ── 機場按鈕：全部直接列出，依航路先後 ── */
+    .apt-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(66px,1fr)); gap:6px; margin-bottom:10px; }
+    .apt { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; min-height:46px; padding:3px 2px 4px; border:1.5px solid var(--border); border-radius:9px;
+           background:var(--surface); color:var(--text); font-family:inherit; cursor:pointer; }
+    .apt b { font:800 14px 'JetBrains Mono','SF Mono',monospace; }
+    .apt small { display:flex; gap:5px; font-size:11px; font-weight:700; color:var(--text2); white-space:nowrap; }
+    .apt i { font-style:normal; color:var(--c); }
+    .apt.c-ifr.c-ifr, .apt.c-lifr.c-lifr { background:color-mix(in srgb, var(--c) 24%, var(--surface)); border-color:var(--c); }
+    .apt.apt[aria-pressed=true] { border-color:#fff; box-shadow:0 0 0 2px #fff; }
+    /* DEP／DEST／ALTN：亮底、白色角色標；航路機場較暗 */
+    .apt.key { background:#3b3933; border-color:#8f897c; }
+    .apt.key b { color:#fff; font-size:15px; }
+    .apt.key small { gap:3px; font-size:10px; }
+    .apt.key span { padding:0 3px; border-radius:4px; background:#efece4; color:#17150f; font-weight:800; }
+    .apt.alt2 { background:#2c2a26; border-color:#6a655b; } .apt.alt2 span { background:#a9a498; }
+    .apt.way b { color:#c9c5bb; font-weight:700; }
+    .aw-alt { display:flex; align-items:center; gap:10px; margin:0 12px 10px; padding:8px 10px; border:1px dashed #8f897c; border-radius:9px; }
+    .aw-alt div { flex:1; min-width:0; } .aw-alt small { display:block; font-size:12px; color:var(--text2); }
+    .aw-alt p { margin:3px 0 0; font:600 13px/1.5 'JetBrains Mono','SF Mono',monospace; overflow-wrap:anywhere; }
+    .aw-alt button { min-height:44px; padding:0 11px; border:1px solid var(--gold); border-radius:9px; background:none; color:var(--gold); font-size:13px; font-weight:700; font-family:inherit; white-space:nowrap; cursor:pointer; }
+    .apt-tool { flex-direction:row; gap:5px; border-color:var(--gold); background:none; color:var(--gold); font-size:13px; font-weight:700; }
+    .apt-find { display:flex; gap:6px; margin-bottom:10px; }
+    .apt-find input { flex:1; min-width:0; height:44px; font-size:16px; }
+    .apt-find button { height:44px; white-space:nowrap; }
 
     /* ── OFP Chart tab ── */
     .chart-group-btn { flex-shrink:0; font-size:12px; font-weight:600; letter-spacing:.3px;
@@ -173,33 +191,59 @@ function _applyStyles() {
                       background:rgba(255,255,255,.06); border:1px solid var(--border); color:var(--text2); cursor:pointer; }
     .chart-sub-btn.active { background:rgba(99,102,241,.2); border-color:var(--accent); color:var(--accent); }
 
-    /* ── Weather vertical dashboard ── */
-    .wx-dash-label { font-size:12px; font-weight:700; letter-spacing:.6px; text-transform:uppercase;
-                     color:var(--text3); margin:16px 2px 8px; }
-    #wx-dashboard > .wx-dash-label:first-child { margin-top:4px; }
+    /* ── 天氣切換列 ── */
+    .wx-nav { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding:8px 14px; position:sticky; top:45px; z-index:90;
+              background:var(--bg); border-bottom:1px solid var(--border); }
+    .wx-nav button { display:flex; align-items:center; justify-content:center; gap:6px; min-height:44px; padding:4px 2px;
+                     border:1px solid transparent; border-radius:10px; background:var(--surface); color:var(--text2);
+                     font-size:13px; font-weight:600; font-family:inherit; cursor:pointer; }
+    .wx-nav [aria-current], .chart-tabs [aria-current] { color:var(--gold); border-color:var(--gold); background:rgba(196,154,60,.12); }
+    .wx-nav .wx-codes-btn { background:none; border:1px dashed var(--border); }
 
-    .wx-risk-card { display:flex; align-items:center; gap:12px; width:100%; text-align:left;
-                    background:var(--card); border:1px solid var(--border); border-radius:12px;
-                    padding:12px 14px; min-height:64px; cursor:pointer;
-                    font-family:inherit; color:var(--text); }
-    .wx-risk-card:active { opacity:.75; }
-    .wx-risk-icon { font-size:22px; flex-shrink:0; }
-    .wx-risk-body { flex:1; min-width:0; }
-    .wx-risk-title { font-size:12px; font-weight:700; letter-spacing:.4px; color:var(--text3);
-                     text-transform:uppercase; margin-bottom:3px; }
-    .wx-risk-text { font-size:13px; color:var(--text2); line-height:1.4; word-break:break-word;
-                    display:flex; align-items:center; gap:6px; }
-    .wx-risk-dot { display:inline-block; width:9px; height:9px; border-radius:50%; flex-shrink:0; }
-    .wx-risk-chevron { font-size:22px; color:var(--text3); flex-shrink:0; line-height:1; }
+    /* ── 全螢幕地圖 ── */
+    .wx-full { width:100vw; height:100dvh; max-width:none; max-height:none; border:0; border-radius:0; box-sizing:border-box; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+    .wx-full header { gap:8px; padding:8px 12px; }
+    .wx-full h2 { outline:none; flex:1; min-width:0; margin:0; font-size:15px; line-height:1.3; }
+    .wx-map-btns { display:flex; gap:6px; }
+    .wx-map-btns button { display:flex; align-items:center; gap:5px; min-height:44px; padding:0 11px; border:1px solid var(--border); border-radius:10px; background:none; color:var(--text2); font-size:13px; font-weight:600; font-family:inherit; white-space:nowrap; cursor:pointer; }
+    .wx-map-btns [aria-pressed=true] { color:var(--gold); border-color:var(--gold); }
+    .wx-map-wrap { position:relative; flex:1; min-height:0; isolation:isolate; }
+    .wx-map { width:100%; height:100%; background:#14171a; }
+    .wx-map .leaflet-tile-pane { filter:invert(1) hue-rotate(180deg) saturate(.35) brightness(.95) contrast(.88); }
+    .wx-map .leaflet-sat-pane { mix-blend-mode:screen; }
+    .wx-map .leaflet-control-attribution { background:rgba(0,0,0,.55); color:#aaa; font-size:9px; line-height:1.4; }
+    .wx-map .leaflet-control-attribution a { color:#bbb; }
+    .wx-pin i { position:absolute; left:-5px; top:-5px; width:10px; height:10px; border-radius:50%; border:2.5px solid var(--c); background:#14171a; box-sizing:border-box; font-style:normal; }
+    .wx-pin.brief i { left:-8px; top:-8px; width:16px; height:16px; border:2px solid #111; background:var(--c); }
+    .wx-pin.many i { left:-12px; top:-12px; width:24px; height:24px; display:grid; place-items:center; color:#e8e6e1; font:700 11px 'JetBrains Mono','SF Mono',monospace; }
+    .wx-pin.on i { box-shadow:0 0 0 3px #fff; }
+    .wx-pin b { position:absolute; width:44px; height:18px; display:grid; place-items:center; border-radius:5px; background:rgba(12,14,17,.72); color:#b9b6ae; font:600 11px 'JetBrains Mono','SF Mono',monospace; }
+    .wx-pin.brief b { color:#fff; font-weight:800; background:rgba(12,14,17,.9); }
+    .wx-fix i { position:absolute; left:-5px; top:-5px; border:5px solid transparent; border-top:0; border-bottom:9px solid #e8e6e1; }
+    .wx-fix b { position:absolute; width:44px; height:18px; display:grid; place-items:center; color:#d8d5cc; font:600 11px 'JetBrains Mono','SF Mono',monospace; text-shadow:0 0 3px #000,0 0 3px #000; }
+    .wx-pin.on b { background:#fff; color:#0c1118; }
+    .wx-map-time { position:absolute; left:10px; top:10px; z-index:500; padding:4px 9px; border-radius:8px; background:rgba(16,18,21,.88); color:var(--text); font-size:12px; line-height:1.5; }
+    .wx-map-card { position:absolute; left:10px; right:10px; bottom:22px; z-index:500; max-width:520px; max-height:55%; overflow-y:auto; margin:0 auto; padding:12px 14px; border:1px solid var(--border); border-radius:14px; background:var(--card); }
+    .wx-map-card h3 { display:flex; flex-wrap:wrap; align-items:center; gap:4px 9px; margin:0 0 6px; font:800 17px 'JetBrains Mono','SF Mono',monospace; }
+    .wx-map-card h3 span { font:600 12px 'Plus Jakarta Sans',sans-serif; color:var(--text2); }
+    .wx-map-card p { margin:0 0 10px; font:13px/1.55 'JetBrains Mono','SF Mono',monospace; overflow-wrap:anywhere; }
+    .wx-map-open { width:100%; min-height:44px; border:1px solid var(--gold); border-radius:10px; background:none; color:var(--gold); font-size:14px; font-weight:700; font-family:inherit; cursor:pointer; }
+    .wx-full footer { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 14px; padding:7px 12px; border-top:1px solid var(--border); font-size:11.5px; color:var(--text2); }
+    .wx-map-key { display:flex; flex-wrap:wrap; gap:0 11px; } .wx-map-key span { display:flex; align-items:center; gap:4px; } .wx-map-key i { width:9px; height:9px; border-radius:50%; }
+    @media (max-width:600px) { .wx-full header { flex-wrap:wrap; } .wx-map-btns { order:9; width:100%; } .wx-map-btns button { flex:1; justify-content:center; } }
 
-    .wx-tools-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px; }
-    .wx-tool-card  { display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
-                     gap:6px; min-height:64px; padding:12px 14px; border-radius:12px;
-                     background:var(--card); border:1px solid var(--border); cursor:pointer;
-                     font-family:inherit; color:var(--text); text-align:left; }
-    .wx-tool-card:active { opacity:.75; }
-    .wx-tool-icon  { font-size:20px; line-height:1; }
-    .wx-tool-label { font-size:13px; font-weight:600; color:var(--text); }
+    /* ── Charts 分類 ── */
+    .chart-tabs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+    .chart-tabs button { min-height:44px; padding:0 13px; border:1px solid var(--border); border-radius:10px; background:var(--surface); color:var(--text2); font-size:13px; font-weight:600; font-family:inherit; cursor:pointer; }
+    .chart-tabs .wni { margin-left:auto; color:var(--gold); border-color:var(--gold); background:none; }
+    .chart-tabs .wni:disabled { opacity:.4; }
+    .jp-chart { margin:0 0 14px; border:1px solid var(--border); border-radius:12px; overflow:hidden; background:var(--card); }
+    .jp-chart figcaption { padding:10px 14px; font-size:14px; font-weight:700; }
+    .jp-chart div { overflow:auto; background:#fff; }
+    .jp-chart img { display:block; width:100%; min-height:120px; cursor:zoom-in; }
+    .jp-chart img.zoom { width:200%; cursor:zoom-out; }
+    .jp-err { padding:24px; text-align:center; background:var(--card); color:var(--text2); font-size:13px; }
+    .jp-src { font-size:12px; color:var(--text3); }
 
     .wx-spin-sm { display:inline-block; width:12px; height:12px; border:2px solid var(--border);
                   border-top-color:var(--gold); border-radius:50%; animation:spin .8s linear infinite;
@@ -211,9 +255,6 @@ function _applyStyles() {
 // ── Mount / Unmount ──────────────────────────────────────────────
 
 export function mount(container) {
-  _wxView = 'dashboard';   // always (re)enter Weather on the dashboard
-  // 上次失敗的亂流查詢在重新進入時再試一次
-  for (const k in _turbliSummary) if (_turbliSummary[k].error) delete _turbliSummary[k];
   _applyStyles();
   _render(container);
   container._unsub = store.subscribe(() => _render(container));
@@ -225,127 +266,73 @@ export function unmount(container) {
   if (container._unsub) container._unsub();
 }
 
-// ── Top-level render (dashboard ⇄ subpage) ───────────────────────
+// ── Top-level render ─────────────────────────────────────────────
+
+function _syncFlight() {
+  const b = store.briefing || store.flight;
+  const key = b ? `${b.flightNumber}|${b.date}|${b.dep}|${b.dest}` : null;
+  if (key !== _flightKey) { _flightKey = key; _metarActiveIcao = null; }
+}
+
+// 供 Briefing 使用：直接看某條備降航路，不必先開過 Weather
+export function openAltnMap(icao) {
+  _applyStyles();
+  _syncFlight();
+  preloadMetarForFlight(_airports().map(a => a.icao)).then(() => { if (wxMapOpen()) updateWxMap(_mapState()); }).catch(() => {});
+  return _openMap(icao);
+}
 
 function _render(container) {
-  if (_wxView === 'dashboard') _renderDashboard(container);
-  else                         _renderSubpage(container, _wxView);
-}
+  _syncFlight();
 
-function _goSubpage(container, id) { _wxView = id;          _render(container); }
-function _goDashboard(container)   { _wxView = 'dashboard'; _render(container); }
-
-// ── Dashboard: single scrolling page ─────────────────────────────
-
-function _renderDashboard(container) {
   container.innerHTML = `
-    <div class="view-content" id="wx-dashboard">
-      <div class="wx-dash-label">METAR / TAF</div>
-      <div id="wx-metar-section"></div>
-      <div id="wx-risk-section"></div>
-      <div class="wx-dash-label">Charts &amp; Tools</div>
-      <div class="wx-tools-grid">
-        ${_WX_TOOLS.map(t => `
-          <button class="wx-tool-card" data-tool="${t.id}">
-            <span class="wx-tool-icon">${icon(t.icon, 22)}</span>
-            <span class="wx-tool-label">${t.label}</span>
-          </button>`).join('')}
-      </div>
-    </div>`;
-
-  // 1) METAR/TAF cards — reuse existing renderer verbatim
-  _renderMetar(container.querySelector('#wx-metar-section'));
-
-  // 2) Turbli risk summary — only when a briefing is loaded
-  _renderRiskSummary(container);
-
-  // 3) Tools grid → open the matching full subpage
-  container.querySelectorAll('.wx-tool-card').forEach(btn => {
-    btn.onclick = () => _goSubpage(container, btn.dataset.tool);
-  });
-}
-
-// ── Subpage shell: back bar + existing renderer ──────────────────
-
-function _renderSubpage(container, id) {
-  container.innerHTML = `
-    <div class="wx-backbar">
-      <button class="wx-back-btn" id="wx-back">← Weather</button>
-      <span class="wx-subpage-title">${_SUBPAGE_TITLES[id] || ''}</span>
-    </div>
+    <nav class="wx-nav" aria-label="天氣資料">
+      ${_WX_VIEWS.map(v => `<button type="button" data-view="${v.id}" ${v.id === _wxView ? 'aria-current="page"' : ''}>${icon(v.icon, 18)}${v.label}</button>`).join('')}
+      <button type="button" class="wx-codes-btn">${icon('book', 18)}電碼</button>
+    </nav>
     <div id="wx-panel" class="view-content"></div>`;
-  container.querySelector('#wx-back').onclick = () => _goDashboard(container);
-  _renderPanel(container.querySelector('#wx-panel'), id);
+  container.querySelectorAll('[data-view]').forEach(btn => { btn.onclick = () => _go(container, btn.dataset.view); });
+  container.querySelector('.wx-codes-btn').onclick = openWxCodes;
+  _renderPanel(container.querySelector('#wx-panel'), _wxView);
+}
+
+function _go(container, id) {
+  _wxView = id;
+  _render(container);
+  const main = document.getElementById('main');
+  if (main) main.scrollTop = 0;
 }
 
 function _renderPanel(panel, id) {
   switch (id) {
-    case 'atis':   _renderAtis(panel);   break;  // self-loads first airport
-    case 'chart':  _renderChart(panel);  break;
-    case 'wni':    _renderWni(panel);    break;
-    case 'sigwx':  _renderSigwx(panel);  break;
-    case 'turbli': _renderTurbli(panel); break;
+    case 'chart':  _renderCharts(panel); break;
     case 'cold':   _renderCold(panel);   break;
+    default:
+      panel.innerHTML = '<div id="wx-metar-section"></div>';
+      _renderMetar(panel.querySelector('#wx-metar-section'));
   }
 }
 
-// ── Turbli risk summary (reuses /turbli data flow; own light cache) ─
-const _turbliSummary = {};   // key → { loading, done, hasData, warning, error }
+// 跳出視窗：關閉後留在原頁
+function _sheet(title, action = '') {
+  document.querySelector('dialog.wc')?.remove();
+  const box = document.createElement('dialog');
+  box.className = 'wc wc-sheet';
+  box.innerHTML = `<header><h2>${title}</h2>${action}<button type="button" class="acct-x" aria-label="關閉">✕</button></header><div class="wc-body"></div>`;
+  document.body.append(box);
+  box.addEventListener('close', () => box.remove());
+  box.addEventListener('pointerdown', e => { if (e.target === box) box.close(); });
+  box.querySelector('.acct-x').onclick = () => box.close();
+  box.showModal();
+  return box;
+}
+
+// ── 亂流（Charts 分頁）────────────────────────────────────────────
+const _turbliCache = {};   // key → { at, data }
 
 // 亂流預報要用航班的起飛日（當地），不是今天
 function _turbliDate() {
   return localDepDate(store.flight || store.briefing) || new Date().toISOString().slice(0, 10);
-}
-
-function _riskWarnColor(w) {
-  return /smooth|light/i.test(w)  ? 'var(--green)'
-       : /moderate/i.test(w)      ? 'var(--amber)'
-       : /severe|strong/i.test(w) ? 'var(--red)'
-       : 'var(--text3)';
-}
-
-function _renderRiskSummary(container) {
-  const el = container.querySelector('#wx-risk-section');
-  if (!el) return;
-  const b = store.briefing;
-  const f = store.flight || {};
-  if (!b) { el.innerHTML = ''; return; }   // hidden without a briefing
-
-  const dep  = toIATA(b.dep  || f.dep  || '') || (b.dep  || f.dep  || '');
-  const dest = toIATA(b.dest || f.dest || '') || (b.dest || f.dest || '');
-  if (!dep || !dest) { el.innerHTML = ''; return; }
-
-  const fltNo = (b.flightNumber || f.flightNumber || '').replace(/^JX/i, '');
-  const date  = _turbliDate();
-  const key   = `${fltNo}-${dep}-${dest}-${date}`;
-  const c     = _turbliSummary[key];
-
-  let inner;
-  if (!c || c.loading) {
-    inner = `<span class="wx-spin-sm"></span> 分析亂流預報…`;
-  } else if (c.warning) {
-    inner = `<span class="wx-risk-dot" style="background:${_riskWarnColor(c.warning)}"></span>${c.warning.replace(/[<>&]/g, '')}`;
-  } else if (c.hasData) {
-    inner = `<span class="wx-risk-dot" style="background:var(--green)"></span>沿航路無顯著亂流 · 點擊查看剖面`;
-  } else if (c.error) {
-    inner = `<span class="wx-risk-dot" style="background:var(--text3)"></span>無法取得亂流預報（不代表無亂流）· 點擊查看`;
-  } else {
-    inner = `此航班暫無亂流資料 · 點擊查看`;
-  }
-
-  el.innerHTML = `
-    <div class="wx-dash-label">風險摘要</div>
-    <button class="wx-risk-card">
-      <span class="wx-risk-icon">${icon('wind', 24)}</span>
-      <div class="wx-risk-body">
-        <div class="wx-risk-title">亂流風險 · ${dep} → ${dest}</div>
-        <div class="wx-risk-text">${inner}</div>
-      </div>
-      <span class="wx-risk-chevron">›</span>
-    </button>`;
-  el.querySelector('.wx-risk-card').onclick = () => _goSubpage(container, 'turbli');
-
-  if (!c) _loadTurbliSummary(container, key, dep, dest, fltNo, date);
 }
 
 // 查無此航班（404）回空資料；來源拒絕、斷線等一律丟錯，不可當成「沒有亂流」
@@ -356,26 +343,15 @@ async function _fetchTurbli(dep, dest, date, fltNo) {
   return d.ok ? d : {};
 }
 
-async function _loadTurbliSummary(container, key, dep, dest, fltNo, date) {
-  _turbliSummary[key] = { loading: true };
-  try {
-    const d = await _fetchTurbli(dep, dest, date, fltNo);
-    const hasData = !!d.line?.length;
-    _turbliSummary[key] = { loading: false, done: true, hasData, warning: hasData ? (d.warning || '') : null };
-  } catch {
-    _turbliSummary[key] = { loading: false, done: true, hasData: false, warning: null, error: true };
-  }
-  // Repaint only if still on the dashboard (avoids clobbering a subpage)
-  if (_wxView === 'dashboard') _renderRiskSummary(container);
-}
-
 // ══════════════════════════════════════════════════════════════════
 // METAR / TAF
 // ══════════════════════════════════════════════════════════════════
 
+const _atisBtn = icao => `<button type="button" class="aw-atis" data-icao="${icao}">D-ATIS</button>`;
+
 function _awCard(icao, role) {
   const c   = store.wxData[icao];
-  const cat = c?.metar ? _flightCat(c.metar) : 'UNKN';
+  const now = _catNow(c?.metar, c?.fetchedAt), cat = now.cat || 'UNKN';   // 逾 90 分鐘不顯示分類，與機場按鈕、地圖一致
   const cls = _catClass(cat);
 
   if (!c || (c.loading && !c.metar && !c.taf)) {
@@ -386,7 +362,7 @@ function _awCard(icao, role) {
           <div class="aw-header">
             <span class="aw-icao">${icao}</span>
             ${role ? `<span class="aw-role">${role}</span>` : ''}
-            <button class="aw-refr" id="refr-${icao}">↻</button>
+            <span class="aw-btns">${_atisBtn(icao)}<button class="aw-refr" id="refr-${icao}">↻</button></span>
           </div>
           <div class="aw-raw" style="color:var(--text3);font-size:12px">
             <span class="aw-loading-dot"></span> 查詢中…
@@ -403,9 +379,9 @@ function _awCard(icao, role) {
           <div class="aw-header">
             <span class="aw-icao">${icao}</span>
             ${role ? `<span class="aw-role">${role}</span>` : ''}
-            <button class="aw-refr" id="refr-${icao}">↻</button>
+            <span class="aw-btns">${_atisBtn(icao)}<button class="aw-refr" id="refr-${icao}">↻</button></span>
           </div>
-          <div class="aw-raw" style="color:var(--text3);font-size:12px">${c.error}</div>
+          <div class="aw-raw" style="color:var(--text3);font-size:12px">${_escHtml(c.error)}</div>
         </div>
       </div>`;
   }
@@ -414,13 +390,12 @@ function _awCard(icao, role) {
   const obs    = metarObsTime(c.metar, c.fetchedAt);
   const obsMin = obs ? Math.max(0, Math.floor((Date.now() - obs) / 60000)) : null;
   const stale  = obsMin !== null && obsMin > 90;
-  const times  = [
-    obs ? `<span${stale ? ' style="color:#f59e0b;font-weight:700"' : ''}>${stale ? '⚠ ' : ''}觀測 ${new Date(obs).toISOString().slice(11, 16)}Z · ${ageLabel(obsMin)} 前</span>` : '',
-    c._source === 'cache' && c.fetchedAt ? `<span style="color:#f59e0b">離線資料 · ${ageLabel((Date.now() - c.fetchedAt) / 60000)} 前取得</span>` : '',
-  ].filter(Boolean).join(' ');
+  const seen = obs ? `<div class="aw-seen"${stale ? ' style="color:#f59e0b;font-weight:700"' : ''}>${stale ? '⚠ ' : ''}${new Date(obs).toISOString().slice(11, 16)}Z · ${ageLabel(obsMin)} 前</div>` : '';
+  const offline = c._source === 'cache' && c.fetchedAt ? `<div class="aw-times" style="color:#f59e0b">離線資料 · ${ageLabel((Date.now() - c.fetchedAt) / 60000)} 前取得</div>` : '';
   const tafFormatted = c.taf ? _formatTAF(c.taf) : null;
   const d = store.briefing;
-  const win = d ? flightWindow(role, flightTimes(d.date, d.times?.std, d.times?.sta)) : null;
+  const pass = role === 'WX' ? _passing(icao) : null;
+  const win = d ? flightWindow(/^ALT/.test(role) ? 'ALTN' : role, flightTimes(d.date, d.times?.std, d.times?.sta), pass?.at) : null;
   const m = c.metar ? decodeMetar(c.metar) : null, warn = m ? watchItems(m) : [];
   const cell = (label, val) => `<div><small>${label}</small><b>${val}</b></div>`;
   const cells = m ? `<div class="aw-cells">${cell('風', windText(m.wind))}${cell('雲幕', ceilText(m))}${cell('能見度', visText(m.vis))}${cell('溫度／露點', m.temp == null ? '—' : `${m.temp}／${m.dew ?? '—'}`)}${cell('QNH', m.qnh || '—')}</div>
@@ -432,78 +407,79 @@ function _awCard(icao, role) {
       <div class="aw-stripe"></div>
       <div class="aw-body">
         <div class="aw-header">
-          <span class="aw-icao">${icao}</span>
-          ${role ? `<span class="aw-role">${role}</span>` : ''}
-          <span class="aw-fc-badge">${cat}</span>
-          <button class="aw-refr" id="refr-${icao}">↻</button>
+          <div class="aw-id"><div><span class="aw-icao">${icao}</span>${role ? `<span class="aw-role">${role}</span>` : ''}<span class="aw-fc-badge">${now.stale ? '過時' : cat === 'UNKN' ? '不明' : cat}</span></div>${seen}${pass ? `<div class="aw-pass">約 ${new Date(pass.at).toISOString().slice(11, 16).replace(':', '')}Z 最接近・距航路 ${pass.nm} NM</div>` : ''}</div>
+          ${runwayHtml(icao, m?.wind)}
+          <span class="aw-btns">${_atisBtn(icao)}<button class="aw-refr" id="refr-${icao}">↻</button></span>
         </div>
-        ${times ? `<div class="aw-times" style="display:flex;gap:10px;flex-wrap:wrap">${times}</div>` : ''}
+        ${offline}
+        ${_altnHtml(icao)}
         ${cells}
         <div class="aw-sec">METAR</div>
-        <div class="aw-raw">${_colorizeWX(_stripWxType(c.metar) || '—')}</div>
-        ${tafFormatted ? `<div class="aw-sec">TAF</div>${line}<div class="aw-raw aw-taf">${_colorizeWX(_stripWxType(tafFormatted))}</div>` : ''}
+        <div class="aw-raw">${colorizeWx(_stripWxType(c.metar) || '—')}</div>
+        ${tafFormatted ? `<div class="aw-sec">TAF</div>${line}<div class="aw-raw aw-taf">${colorizeWx(_stripWxType(tafFormatted))}</div>` : ''}
       </div>
     </div>`;
 }
 
+// 備降航路（OFP）：距離、時間、高度、油量與航路
+function _altnHtml(icao) {
+  const a = store.briefing?.altnRoutes?.find(r => toICAO(r.icao) === icao);
+  if (!a) return '';
+  const facts = [a.dist && `${a.dist} NM`, a.min && hhmm(a.min), a.fl && `FL${a.fl}`, a.fuel && `${a.fuel.toLocaleString()} kg`].filter(Boolean).join('・');
+  return `<div class="aw-alt"><div><small>備降航路　${facts}</small>${a.route ? `<p>${_escHtml(a.route)}</p>` : ''}</div>${a.points?.length > 1 ? '<button type="button" data-altmap>看地圖</button>' : ''}</div>`;
+}
+
 const _escHtml = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
-// colour hex for flight cat sub-tabs
-const _catColor  = { VFR:'#4ade80', MVFR:'#60a5fa', IFR:'#f87171', LIFR:'#e879f9', UNKN:'' };
-// colour for airport role badge (independent of wx condition)
-const _roleColor = { DEP:'#c49a3c', DEST:'#60a5fa', ALTN:'#fb923c', WX:'rgba(184,193,236,0.25)' };
-const _roleText  = { DEP:'#0c1118', DEST:'#0c1118', ALTN:'#0c1118', WX:'#b8c1ec' };
+const CAT_COLOR = { VFR: '#4ade80', MVFR: '#60a5fa', IFR: '#f87171', LIFR: '#e879f9' };
+const STALE_MIN = 90;
+let _finding = false;                     // 是否展開手動查詢
+let _fleetWx = { at: 0, got: 0, metars: {} };     // 核准機場的 METAR（只供地圖）
+let _fleetBusy = false;
+
+// 目前分類：逾 90 分鐘的觀測不當成現況
+function _catNow(raw, fetchedAt) {
+  if (!raw) return { cat: null };
+  const obs = metarObsTime(raw, fetchedAt);
+  if (!obs || Date.now() - obs > STALE_MIN * 60000) return { cat: null, stale: true };
+  return { cat: _flightCat(raw) };
+}
+const _rawOf = icao => {
+  const c = store.wxData[icao];
+  return c?.metar ? { raw: c.metar, at: c.fetchedAt } : { raw: _fleetWx.metars[icao], at: _fleetWx.got };
+};
+const _llOf = icao => airportLatLon(icao) || opspecs()?.airports[icao]?.slice(0, 2) || null;
+const _route = () => { const b = store.briefing; return mainRoute(b?.routePoints, b && _llOf(toICAO(b.dest))); };
+
+// 航路機場大約幾點最接近（依表定時間與航程比例，取整 10 分鐘）
+function _passing(icao) {
+  const b = store.briefing, at = alongRoute(_route(), _llOf(icao)), ft = b && flightTimes(b.date, b.times?.std, b.times?.sta);
+  if (!at || !ft) return null;
+  const t = Math.round((ft.off + 15 * 60000 + at.frac * Math.max(0, ft.on - ft.off - 25 * 60000)) / 600000) * 600000;
+  return { at: t, nm: at.nm };
+}
 
 function _renderMetar(panel) {
-  const apts = _airports();
+  const apts = sortByRoute(_airports(), _route(), _llOf);
+  if (apts.length && !_metarActiveIcao) _metarActiveIcao = apts[0].icao;
 
-  // Auto-select first airport only when nothing is active yet
-  if (apts.length && !_metarActiveIcao) {
-    _metarActiveIcao = apts[0].icao;
-  }
+  // 手動查詢的機場不一定在清單內
+  const activeRole = apts.find(a => a.icao === _metarActiveIcao)?.role || '';
+  const typed = panel.querySelector('#metar-icao')?.value || '', focused = document.activeElement?.id === 'metar-icao';
 
-  // Active airport may be from tab or manual search (not necessarily in apts)
-  const activeApt  = apts.find(a => a.icao === _metarActiveIcao);
-  const activeRole = activeApt?.role || '';
+  const btn = ({ icao, role }) => {
+    const c = store.wxData[icao], { cat, stale } = _catNow(c?.metar, c?.fetchedAt);
+    const txt = cat === 'UNKN' ? '不明' : cat || (stale ? '過時' : c?.loading ? '…' : '無');
+    const kind = /^(DEP|DEST|ALTN)$/.test(role) ? 'key' : /^ALT/.test(role) ? 'key alt2' : 'way';
+    return `<button type="button" class="apt ${kind} c-${(cat || 'none').toLowerCase()}" data-icao="${icao}" aria-pressed="${icao === _metarActiveIcao}" style="--c:${CAT_COLOR[cat] || 'var(--text3)'}">
+      <b>${icao}</b><small>${role === 'WX' ? '' : `<span>${role}</span>`}<i>${txt}</i></small></button>`;
+  };
 
   panel.innerHTML = `
-    <!-- Tab bar + inline search in one row -->
-    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;margin-bottom:12px">
-      ${apts.map(({ icao, role }) => {
-        const c   = store.wxData[icao];
-        const cat = c?.metar ? _flightCat(c.metar) : 'UNKN';
-        const col = _catColor[cat] || 'var(--text3)';
-        const rbg = _roleColor[role] || _roleColor.WX;
-        const rtx = _roleText[role]  || _roleText.WX;
-        const isActive = icao === _metarActiveIcao;
-        return `
-          <button class="metar-apt-btn" data-icao="${icao}"
-            style="display:flex;flex-direction:column;align-items:center;gap:3px;
-                   padding:5px 12px 6px;border-radius:8px;
-                   border:1.5px solid ${isActive ? col : 'var(--border)'};
-                   border-top:3px solid ${rbg};
-                   background:${isActive ? `rgba(${_catRgb(cat)},0.12)` : 'var(--surface)'};
-                   cursor:pointer;transition:all .15s;min-width:64px">
-            <span style="font-size:11px;font-weight:800;letter-spacing:.7px;
-                         background:${rbg};color:${rtx};
-                         padding:1px 6px;border-radius:3px;line-height:1.6">${role}</span>
-            <span style="font-size:13px;font-weight:800;font-family:'JetBrains Mono','SF Mono',monospace;
-                         color:${isActive ? col : 'var(--text)'}">${icao}</span>
-            <span style="font-size:11px;font-weight:700;letter-spacing:.4px;
-                         color:${col || 'var(--text3)'}">● ${cat}</span>
-          </button>`;
-      }).join('')}
-
-      <!-- Inline search — aligned to the end of the tab row -->
-      <div style="display:flex;gap:6px;align-items:center;padding:4px 0;margin-left:auto;flex-shrink:0">
-        <input class="input input-upper" id="metar-icao"
-               placeholder="ICAO / IATA" style="width:104px;height:44px;font-size:13px">
-        <button class="btn btn-ghost btn-sm" id="btn-metar-go"
-                style="height:44px;white-space:nowrap">查詢</button>
-      </div>
-    </div>
-
-    <!-- Active card (tab selection or manual search result) -->
+    <div class="apt-grid">${apts.map(btn).join('')}
+      <button type="button" class="apt apt-tool" data-map>${icon('map', 16)}地圖</button>
+      <button type="button" class="apt apt-tool" data-find aria-expanded="${_finding}">${icon('search', 16)}查詢</button></div>
+    ${_finding ? `<div class="apt-find"><input class="input input-upper" id="metar-icao" placeholder="ICAO / IATA" aria-label="查詢其他機場"><button type="button" class="btn btn-ghost btn-sm" id="btn-metar-go">查詢</button></div>` : ''}
     <div id="metar-card-wrap">
       ${_metarActiveIcao ? _awCard(_metarActiveIcao, activeRole) : `
         <div class="state-screen" style="min-height:20vh">
@@ -512,23 +488,22 @@ function _renderMetar(panel) {
         </div>`}
     </div>`;
 
-  // Tab click → switch active airport
-  panel.querySelectorAll('.metar-apt-btn').forEach(btn => {
-    btn.onclick = () => {
-      _metarActiveIcao = btn.dataset.icao;
-      _renderMetar(panel);
-    };
-  });
+  panel.querySelectorAll('.apt[data-icao]').forEach(b => { b.onclick = () => _pickAirport(b.dataset.icao); });
+  panel.querySelector('[data-map]').onclick = () => _openMap();
+  panel.querySelector('[data-altmap]')?.addEventListener('click', () => _openMap(_metarActiveIcao));
+  panel.querySelector('[data-find]').onclick = () => { _finding = !_finding; _renderMetar(panel); panel.querySelector('#metar-icao')?.focus(); };
 
-  // Preload all flight airports
-  apts.forEach(({ icao }) => {
-    if (!store.wxData[icao]) preloadMetarForFlight([icao]).catch(() => {});
-  });
+  // 跑道資料第一次用到才載入，載完補畫
+  if (!runwaysReady()) loadRunways().then(() => { if (runwaysReady() && panel.isConnected) _renderMetar(panel); });
+
+  apts.forEach(({ icao }) => { if (!store.wxData[icao]) preloadMetarForFlight([icao]).catch(() => {}); });
 
   const wx = store.wxData[_metarActiveIcao];
   if (wx?.taf) bindTafLine(panel, wx.taf, wx.fetchedAt);
+  bindRunways(panel, () => { const raw = store.wxData[_metarActiveIcao]?.metar; return raw ? decodeMetar(raw).wind : null; });
+  panel.querySelector('.aw-atis')?.addEventListener('click', e => _openAtis(e.currentTarget.dataset.icao));
+  if (wxMapOpen()) updateWxMap(_mapState());
 
-  // Bind refresh on current card
   if (_metarActiveIcao) {
     panel.querySelector(`#refr-${_metarActiveIcao}`)?.addEventListener('click', () => {
       showToast(`更新 ${_metarActiveIcao}…`);
@@ -536,56 +511,120 @@ function _renderMetar(panel) {
     });
   }
 
-  // Inline manual search
-  const _manualSearch = () => {
-    const icao = toICAO(panel.querySelector('#metar-icao').value.trim().toUpperCase());
-    if (!icao) return;
-    _metarActiveIcao = icao;
-    _renderMetar(panel);
-    if (!store.wxData[icao] || store.wxData[icao].error) {
-      preloadMetarForFlight([icao]).catch(() => {});
-    }
-  };
-  panel.querySelector('#btn-metar-go').onclick = _manualSearch;
-  panel.querySelector('#metar-icao').addEventListener('keydown', e => { if (e.key === 'Enter') _manualSearch(); });
+  const input = panel.querySelector('#metar-icao');
+  if (!input) return;
+  input.value = typed;
+  if (focused) input.focus();
+  const go = () => { const icao = toICAO(input.value.trim().toUpperCase()); if (/^[A-Z]{4}$/.test(icao)) { _finding = false; _pickAirport(icao); } else showToast('請輸入 ICAO 或 IATA 代碼', true); };
+  panel.querySelector('#btn-metar-go').onclick = go;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
 }
 
-// helper: cat → RGB string for rgba()
-function _catRgb(cat) {
-  const map = { VFR:'74,222,128', MVFR:'96,165,250', IFR:'248,113,113', LIFR:'232,121,249' };
-  return map[cat] || '255,255,255';
+function _pickAirport(icao) {
+  _metarActiveIcao = icao;
+  const el = document.getElementById('wx-metar-section');
+  if (el) _renderMetar(el);
+  else { _wxView = 'metar'; document.querySelector('#fc-subtabs [data-tab=weather]')?.click(); }   // 從 Briefing 的地圖點進來
+  if (!store.wxData[icao] || store.wxData[icao].error) preloadMetarForFlight([icao]).catch(() => {});
+}
+
+// ── 全螢幕地圖 ───────────────────────────────────────────────────
+function _mapState() {
+  const b = store.briefing || store.flight, data = opspecs(), fleet = fleetOf(store.briefing), ok = fleetAirports(data, fleet);
+  const brief = _airports(), seen = new Set(brief.map(a => a.icao));
+  // 手動查詢的機場也畫出來，才知道它在哪裡
+  if (_metarActiveIcao && !seen.has(_metarActiveIcao)) { brief.push({ icao: _metarActiveIcao, role: '' }); seen.add(_metarActiveIcao); }
+  const cat = icao => { const { raw, at } = _rawOf(icao); return _catNow(raw, at).cat; };
+  const airports = [
+    ...brief.map(a => ({ ...a, brief: true, ll: _llOf(a.icao) })),
+    ...ok.filter(a => !seen.has(a.icao)).map(a => ({ icao: a.icao, role: '', ll: a.ll })),
+  ].filter(a => a.ll).map(a => ({ ...a, cat: cat(a.icao) }));
+  const codes = Object.fromEntries(ok.map(a => [a.icao, a.code]));
+  const roles = Object.fromEntries(brief.map(a => [a.icao, a.role]));
+  return {
+    key: _flightKey || '', airports, routePoints: _route(), active: _metarActiveIcao,
+    altn: (store.briefing?.altnRoutes || []).filter(a => a.points?.length > 1).map(a => ({ icao: toICAO(a.icao), points: a.points, main: toICAO(a.icao) === mainAltn(store.briefing) })),
+    title: [b ? `${toICAO(b.dep)} → ${toICAO(b.dest)}` : '航路天氣', fleetName(fleet)].filter(Boolean).join(' · '),
+    note: ok.length ? `核准機場：OpSpecs R${data.rev}（${data.effective} 生效）・顏色不代表公司 minima`
+      : `${!fleet ? '沒有本班機型' : '尚未取得核准機場名單'}，只顯示簡報機場・顏色不代表公司 minima`,
+    summary: icao => {
+      const { raw, at } = _rawOf(icao), { cat: k, stale } = _catNow(raw, at), obs = raw ? metarObsTime(raw, at) : null;
+      const role = roles[icao], tags = [role && role !== 'WX' ? role : role === 'WX' ? '航路' : '', ok.length ? (codes[icao] ? `核准：${codeText(codes[icao])}` : '不在本機型核准名單') : ''].filter(Boolean);
+      return `<h3>${icao}<span style="color:${CAT_COLOR[k] || 'var(--text2)'};font-weight:800">${k === 'UNKN' ? '無法判定' : k || (stale ? '資料過時' : '無 METAR')}</span>${tags.map(t => `<span>${t}</span>`).join('')}${obs ? `<span>${ageLabel(Math.max(0, Math.floor((Date.now() - obs) / 60000)))} 前</span>` : ''}</h3>
+        ${raw ? `<p>${colorizeWx(_stripWxType(raw))}</p>` : ''}`;
+    },
+    onOpen: _pickAirport,
+  };
+}
+
+// focusAltn：直接放大到某條備降航路
+async function _openMap(focusAltn = '') {
+  if (!runwaysReady()) await loadRunways();
+  openWxMap({ ..._mapState(), focusAltn, active: focusAltn || _metarActiveIcao });
+  await loadOpspecs();
+  if (!wxMapOpen()) return;
+  updateWxMap(_mapState());
+  _loadFleetWx();
+}
+
+// 核准機場一次取回，10 分鐘內不重抓；失敗時保留舊資料，逾時會自動變灰
+async function _loadFleetWx() {
+  const own = new Set(_airports().map(a => a.icao));
+  const want = fleetAirports(opspecs(), fleetOf(store.briefing)).map(a => a.icao).filter(i => !own.has(i));
+  if (!want.length || _fleetBusy || (Date.now() - _fleetWx.at < 10 * 60000 && want.every(i => i in _fleetWx.metars))) return;
+  _fleetBusy = true;
+  try {
+    const { metars, failed } = await fetchMetars(want);
+    // 沒問到的保留舊資料（逾時會變灰），並讓下次開啟地圖時再試
+    const kept = failed.filter(i => _fleetWx.metars[i]).map(i => [i, _fleetWx.metars[i]]);
+    _fleetWx = { at: failed.length ? 0 : Date.now(), got: Date.now(), metars: Object.fromEntries([...want.filter(i => !failed.includes(i)).map(i => [i, metars[i] || null]), ...kept]) };
+    if (failed.length) showToast(`${failed.length} 個核准機場的天氣沒問到，稍後再開地圖會重試`, true);
+    if (wxMapOpen()) updateWxMap(_mapState());
+  } catch {
+    showToast('核准機場天氣暫時無法更新', true);
+  }
+  _fleetBusy = false;
 }
 
 // ══════════════════════════════════════════════════════════════════
 // D-ATIS
 // ══════════════════════════════════════════════════════════════════
 
-async function _loadAtis(panel, icao) {
-  if (_atisPending.has(icao)) return;
+function _openAtis(icao) {
   _atisShown = icao;
+  const box = _sheet(`${icao} D-ATIS`, '<button type="button" class="aw-refr" aria-label="重新整理">↻</button>');
+  box.querySelector('.wc-body').id = 'atis-result';
+  box.querySelector('.aw-refr').onclick = () => _loadAtis(icao);
+  const c = _atisCache[icao];
+  if (c && !c.error && (c.loading || Date.now() - (c.at || 0) < 5 * 60000)) _updateAtisResult(icao);
+  else _loadAtis(icao);
+}
+
+async function _loadAtis(icao) {
+  if (_atisPending.has(icao)) return _updateAtisResult(icao);   // 已在查詢中，等它
   _atisPending.add(icao);
   _atisCache[icao] = { loading: true };
-  _updateAtisResult(panel, icao);
+  _updateAtisResult(icao);
 
   try {
     const data = await fetchAtis(icao);
     _atisCache[icao] = {
       sections:  data.sections || [],
-      fetchedAt: Date.now(),
+      at:        Date.now(),
       loading:   false,
-      error:     null,
+      error:     data.error ? `查詢失敗：${data.error}` : null,
     };
   } catch (e) {
-    _atisCache[icao] = { loading: false, error: e.message };
+    _atisCache[icao] = { loading: false, error: e.message, at: Date.now() };
   }
 
   _atisPending.delete(icao);
-  _updateAtisResult(panel, icao);
+  _updateAtisResult(icao);
 }
 
-function _updateAtisResult(panel, icao) {
-  const res = panel.querySelector('#atis-result');
-  if (!res) return;
+function _updateAtisResult(icao) {
+  const res = document.getElementById('atis-result');
+  if (!res || icao !== _atisShown) return;   // 已關閉或改看別的機場，晚到的結果不可蓋過去
   const c = _atisCache[icao];
 
   if (!c || c.loading) {
@@ -598,7 +637,7 @@ function _updateAtisResult(panel, icao) {
   }
 
   if (c.error) {
-    res.innerHTML = `<div class="err-msg">${icao} — ${c.error}</div>`;
+    res.innerHTML = `<div class="err-msg">${icao} — ${_atisEsc(c.error)}</div>`;
     return;
   }
 
@@ -615,92 +654,60 @@ function _updateAtisResult(panel, icao) {
     return;
   }
 
-  const timeStr = c.fetchedAt ? new Date(c.fetchedAt).toISOString().slice(11,16) + 'Z' : '';
-  const iconFor = t => {
-    const tl = t.toLowerCase();
-    if (tl.includes('arr')) return icon('land', 16);
-    if (tl.includes('dep')) return icon('plane', 16);
-    return icon('radio', 16);
-  };
-
-  const ageMin = c.fetchedAt ? Math.round((Date.now() - c.fetchedAt) / 60000) : null;
-  res.innerHTML = atisOnly.map(s => `
+  const card = s => {
+    const age = atisAge(s.receivedAt);
+    const ic = s.kind === 'arr' ? 'land' : s.kind === 'dep' ? 'plane' : 'radio';
+    return `
     <div class="card" style="margin-bottom:10px">
-      <div class="card-title" style="display:flex;align-items:center;gap:6px">
-        <span>${iconFor(s.title)} ${s.title}</span>
-        <span style="font-size:11px;color:var(--text3);font-weight:400;margin-left:auto">${timeStr}</span>
+      <div class="card-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <span>${icon(ic, 16)} ${_atisEsc(s.title)}</span>
+        <span style="font-size:12px;font-weight:${age.old ? 700 : 400};color:var(${age.old ? '--amber' : '--text3'});margin-left:auto">${age.text}</span>
       </div>
-      <div class="route-box" style="color:var(--text);font-size:12px;line-height:1.8;white-space:pre-wrap">${s.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>
-    </div>`).join('') +
-    `<div style="color:var(--text3);font-size:12px;margin-top:4px;text-align:right">
-      ${ageMin !== null ? ageMin + ' 分鐘前更新' : ''}
+      <div class="route-box" style="color:var(--text);font-size:12px;line-height:1.8;white-space:pre-wrap">${_atisEsc(s.text)}</div>
     </div>`;
-}
-
-function _renderAtis(panel) {
-  const apts = _airports();
-
-  panel.innerHTML = `
-    <!-- Quick airport buttons -->
-    ${apts.length ? `
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
-        ${apts.map(({ icao, role }) => `
-          <button class="btn btn-ghost btn-sm atis-quick"
-                  data-icao="${icao}"
-                  style="${_atisShown === icao ? 'border-color:#c49a3c;color:#c49a3c' : ''}">
-            ${icao} <span style="font-size:11px;opacity:0.7">${role}</span>
-          </button>
-        `).join('')}
-      </div>
-    ` : ''}
-
-    <!-- Manual input -->
-    <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
-      <input class="input input-upper" id="atis-icao"
-             placeholder="ICAO (e.g. RCTP)" style="width:140px"
-             value="${_atisShown || (apts[0]?.icao || '')}">
-      <button class="btn btn-primary btn-sm" id="btn-atis-go">查詢</button>
-      ${_atisShown ? `<button class="btn btn-ghost btn-sm" id="btn-atis-refr">↻ 重新整理</button>` : ''}
-    </div>
-
-    <div id="atis-result"></div>`;
-
-  // Quick buttons
-  panel.querySelectorAll('.atis-quick').forEach(btn => {
-    btn.onclick = () => {
-      panel.querySelector('#atis-icao').value = btn.dataset.icao;
-      _loadAtis(panel, btn.dataset.icao);
-    };
-  });
-
-  // Manual search (accept both IATA and ICAO)
-  const goAtis = () => {
-    const icao = toICAO(panel.querySelector('#atis-icao').value.trim().toUpperCase());
-    if (icao) _loadAtis(panel, icao);
   };
-  panel.querySelector('#btn-atis-go').onclick = goAtis;
-  panel.querySelector('#atis-icao').addEventListener('keydown', e => { if (e.key === 'Enter') goAtis(); });
-
-  // Refresh
-  panel.querySelector('#btn-atis-refr')?.addEventListener('click', () => {
-    if (_atisShown) {
-      delete _atisCache[_atisShown];
-      _loadAtis(panel, _atisShown);
-    }
-  });
-
-  // Show cached or auto-load
-  if (_atisShown && _atisCache[_atisShown]) {
-    _updateAtisResult(panel, _atisShown);
-  } else if (apts.length) {
-    _loadAtis(panel, apts[0].icao);
-  }
+  const older = atisOnly.filter(s => s.older);
+  res.innerHTML = atisOnly.filter(s => !s.older).map(card).join('') + (older.length ? `
+    <details><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--text2);font-size:13px">▸ 較舊版本（${atisAge(older[0].receivedAt).text}）</summary>${older.map(card).join('')}</details>` : '');
 }
+
+const _atisEsc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // ══════════════════════════════════════════════════════════════════
 // OFP Charts (ported from PlanFlight charts.html)
 // TODO: 未來可加入 Windy 嵌入式地圖作為補充天氣視覺化
 // ══════════════════════════════════════════════════════════════════
+
+// 所有「看圖」的內容都在這裡：OFP 圖、天氣圖、日本航空圖、颱風，以及 WNI
+const CHART_TABS = [['ofp', 'OFP'], ['turb', '亂流'], ['asia', '亞洲地面'], ['near', '日本地面'], ['jp', '日本航空'], ['tc', '颱風']];
+let _chartTab = 'ofp';
+
+function _renderCharts(panel) {
+  panel.innerHTML = `<div class="chart-tabs">${CHART_TABS.map(([id, t]) => `<button type="button" data-tab-id="${id}" ${id === _chartTab ? 'aria-current="page"' : ''}>${t}</button>`).join('')}
+    <button type="button" class="wni" ${store.briefing?.icaoFpl ? '' : 'disabled'}>複製 FPL・開 WNI ↗</button></div><div></div>`;
+  panel.querySelectorAll('[data-tab-id]').forEach(b => { b.onclick = () => { _chartTab = b.dataset.tabId; _renderCharts(panel); }; });
+  panel.querySelector('.wni').onclick = _openWni;
+  const body = panel.lastElementChild;
+  if (_chartTab === 'ofp') _renderChart(body);
+  else if (_chartTab === 'turb') _renderTurbli(body);
+  else if (_chartTab === 'jp') _renderJapan(body);
+  else _renderSigwx(body, _chartTab);
+}
+
+// 日本氣象廳航空圖：網址固定、內容定時更新，圖上印有有效時間
+const JP_CHARTS = [
+  ['fbjp/fbjp.png', '日本國內 SIGWX 預報（FBJP）'],
+  ['ajpn_cmnt/qyya83.png', '福岡 FIR 亂流・積雨雲・噴流'],
+  ['ajpn_cmnt/qyya86-0.png', '日本各機場天氣重點（日文）'],
+];
+function _renderJapan(panel) {
+  const tick = Math.floor(Date.now() / 600000);   // 每 10 分鐘換一次網址，避免看到舊圖
+  panel.innerHTML = JP_CHARTS.map(([f, t]) => `<figure class="jp-chart"><figcaption>${t}</figcaption><div><img src="https://www.data.jma.go.jp/airinfo/data/pict/${f}?t=${tick}" alt="${t}" loading="lazy"></div></figure>`).join('') + '<p class="jp-src">來源：日本氣象廳・點圖放大</p>';
+  panel.querySelectorAll('img').forEach(img => {
+    img.onclick = () => img.classList.toggle('zoom');
+    img.onerror = () => { img.parentElement.innerHTML = '<p class="jp-err">圖片無法載入</p>'; };
+  });
+}
 
 function _renderChart(panel) {
   const b = store.briefing;
@@ -925,27 +932,9 @@ function _setJmaImg(panel, wrapId, url, altText) {
 }
 
 // SIGWX inner sub-tab state
-let _activeSigwxChart = 'asia'; // 'asia' | 'near' | 'tc'
 let _jmaActiveNear    = 'now';
 let _jmaActiveAsia    = 'now';
 let _jmaListCache     = null;   // shared across tab switches
-
-const SIGWX_CHARTS = [
-  { id: 'asia', label: '亞洲 Asia' },
-  { id: 'near', label: '日本 Japan' },
-  { id: 'tc',   label: '颱風 TC' },
-];
-
-function _sigwxTabBar() {
-  return `
-    <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap" id="sigwx-chartbar">
-      ${SIGWX_CHARTS.map(c => `
-        <button class="sigwx-ctab btn btn-ghost btn-sm" data-chart="${c.id}"
-          style="font-size:12px;padding:3px 12px;${c.id === _activeSigwxChart ? 'border-color:#c49a3c;color:#c49a3c;' : ''}">
-          ${c.label}
-        </button>`).join('')}
-    </div>`;
-}
 
 function _timeToggleBar(cls, activeKey) {
   return ['now', 'ft24', 'ft48'].map(k => `
@@ -959,71 +948,53 @@ function _timeToggleBar(cls, activeKey) {
 // WNI Flight Plan Editor
 // ══════════════════════════════════════════════════════════════════
 
-function _renderWni(panel) {
-  const b = store.briefing;
-  const fpl = b?.icaoFpl || null;
+const WNI_URL = 'https://flight-plan-editor.weathernews.com/flight_plan_editor/';
 
-  panel.innerHTML = `
-    <div class="view-content" style="padding-top:8px">
-      <div class="card">
-        <div class="card-title" style="margin-bottom:8px">WNI Flight Plan Editor</div>
-        <div style="font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.6">
-          按下按鈕後，ICAO FPL 已自動複製完畢，同時開啟 WNI 頁面。<br>
-          登入後直接貼上，即可查看航路天氣、SIGMET、垂直剖面圖等資料。
-        </div>
-        <button id="wni-copy-btn" style="width:100%;padding:12px;font-size:15px;font-weight:700;border-radius:10px;border:1px solid var(--gold);color:var(--gold);background:rgba(196,154,60,.12);cursor:pointer;${!fpl ? 'opacity:.4;pointer-events:none' : ''}">
-          ${fpl ? '一鍵複製 FPL ＆ 開啟 WNI ↗' : '尚無 FPL 資料（請先載入航班簡報）'}
-        </button>
-      </div>
-    </div>`;
-
-  document.getElementById('wni-copy-btn')?.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(fpl);
-      showToast('ICAO FPL 已複製 — 在 WNI 貼上後按 Apply');
-    } catch {
-      showToast('複製失敗，請長按文字手動複製', true);
-    }
-    window.open('https://flight-plan-editor.weathernews.com/flight_plan_editor/', '_blank');
-  });
+async function _openWni() {
+  try {
+    await navigator.clipboard.writeText(store.briefing.icaoFpl);
+    showToast('ICAO FPL 已複製 — 在 WNI 貼上後按 Apply');
+  } catch {
+    showToast('FPL 複製失敗', true);
+  }
+  // 從 iOS 主畫面開啟時，window.open 只會疊一個暫時視窗，關掉就登出；改跳到真正的 Safari，分頁才能留著
+  if (navigator.standalone === true) location.href = `x-safari-${WNI_URL}`;
+  else window.open(WNI_URL, '_blank');
 }
 
-function _renderSigwx(panel) {
+function _renderSigwx(panel, which) {
+  if (which === 'tc') return _renderTyphoon(panel);
+  const near = which === 'near';
+  let seq = 0;
+  const load = async key => {
+    const my = ++seq;
+    if (near) _jmaActiveNear = key; else _jmaActiveAsia = key;
+    panel.querySelectorAll('.jma-t').forEach(b => { const on = b.dataset.key === key; b.style.borderColor = b.style.color = on ? '#c49a3c' : ''; });
+    try {
+      if (!_jmaListCache || Date.now() - _jmaListCache.at > 10 * 60000) _jmaListCache = { at: Date.now(), list: await _fetchJmaList() };
+      if (my === seq) _setJmaImg(panel, 'jma', _jmaLatestUrl(_jmaListCache.list, which, key), `JMA ${which} ${key}`);
+    } catch (e) {
+      const wrap = panel.querySelector('#jma-wrap');
+      if (wrap && my === seq) wrap.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text3);font-size:12px">載入失敗：${e.message}</div>`;
+    }
+  };
+  const now = near ? _jmaActiveNear : _jmaActiveAsia;
   panel.innerHTML = `
-    ${_sigwxTabBar()}
-
-    <!-- Asia Surface -->
-    <div id="sc-asia" style="display:${_activeSigwxChart === 'asia' ? 'block' : 'none'}">
-      <div class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-          <span style="font-size:13px;font-weight:700;color:var(--text)">JMA 亞洲地面天氣圖</span>
-          <div style="display:flex;gap:5px;flex-wrap:wrap">
-            ${_timeToggleBar('jma-asia-btn', _jmaActiveAsia)}
-            <a href="${JMA_MAP_URL}" target="_blank" rel="noopener"
-               class="btn btn-ghost btn-sm" style="font-size:12px;padding:2px 7px">JMA ↗</a>
-          </div>
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+        <span style="font-size:13px;font-weight:700;color:var(--text)">${near ? 'JMA 日本天氣圖' : 'JMA 亞洲地面天氣圖'}</span>
+        <div style="display:flex;gap:5px;flex-wrap:wrap">${_timeToggleBar('jma-t', now)}
+          <a href="${JMA_MAP_URL}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" style="font-size:12px;padding:2px 7px">JMA ↗</a>
         </div>
-        ${_jmaImgWrap('jma-asia', '日本氣象廳 · 每 6 小時更新 · 點擊放大')}
       </div>
-    </div>
+      ${_jmaImgWrap('jma', near ? '日本近海分析圖 · 點擊放大' : '日本氣象廳 · 每 6 小時更新 · 點擊放大')}
+    </div>`;
+  panel.querySelectorAll('.jma-t').forEach(b => { b.onclick = () => load(b.dataset.key); });
+  load(now);
+}
 
-    <!-- Japan Near Surface -->
-    <div id="sc-near" style="display:${_activeSigwxChart === 'near' ? 'block' : 'none'}">
-      <div class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-          <span style="font-size:13px;font-weight:700;color:var(--text)">JMA 日本天氣圖</span>
-          <div style="display:flex;gap:5px;flex-wrap:wrap">
-            ${_timeToggleBar('jma-near-btn', _jmaActiveNear)}
-            <a href="${JMA_MAP_URL}" target="_blank" rel="noopener"
-               class="btn btn-ghost btn-sm" style="font-size:12px;padding:2px 7px">JMA ↗</a>
-          </div>
-        </div>
-        ${_jmaImgWrap('jma-near', '日本近海分析圖 · 點擊放大')}
-      </div>
-    </div>
-
-    <!-- CWA Typhoon GIS -->
-    <div id="sc-tc" style="display:${_activeSigwxChart === 'tc' ? 'block' : 'none'}">
+function _renderTyphoon(panel) {
+  panel.innerHTML = `
       <div class="card" style="padding:0;overflow:hidden">
         <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px 8px">
           <span style="font-size:13px;font-weight:700;color:var(--text)">颱風路徑圖 CWA</span>
@@ -1050,75 +1021,11 @@ function _renderSigwx(panel) {
           </div>
         </div>
         <div style="padding:5px 14px 8px;font-size:12px;color:var(--text3)">中央氣象署 CWA 即時資料（與航班日期無關）· 顯示最新颱風；颱風結束後 CWA 仍會保留最後一次路徑直到新颱風生成</div>
-      </div>
-    </div>`;
-
-  // ── JMA list fetch (shared cache) ───────────────────────────────
-  const _loadJma = (category, timeKey) => {
-    const wrapId = `jma-${category}`;
-    const wrap = panel.querySelector(`#${wrapId}-wrap`);
-    if (wrap) wrap.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:80px"><div class="spinner" style="width:24px;height:24px"></div></div>`;
-    const _apply = (list) => {
-      _jmaListCache = list;
-      _setJmaImg(panel, wrapId, _jmaLatestUrl(list, category, timeKey), `JMA ${category} ${timeKey}`);
-    };
-    if (_jmaListCache) { _apply(_jmaListCache); return; }
-    _fetchJmaList().then(_apply).catch(e => {
-      if (wrap) wrap.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text3);font-size:12px">載入失敗：${e.message}</div>`;
-    });
-  };
-
-  // ── Chart sub-tab switching ──────────────────────────────────────
-  const _showPanel = (id) => {
-    ['asia','near','tc'].forEach(c => {
-      const p = panel.querySelector(`#sc-${c}`);
-      if (p) p.style.display = c === id ? 'block' : 'none';
-    });
-  };
-  panel.querySelectorAll('.sigwx-ctab').forEach(btn => {
-    btn.onclick = () => {
-      _activeSigwxChart = btn.dataset.chart;
-      panel.querySelectorAll('.sigwx-ctab').forEach(b => { b.style.borderColor = ''; b.style.color = ''; });
-      btn.style.borderColor = '#c49a3c'; btn.style.color = '#c49a3c';
-      _showPanel(_activeSigwxChart);
-      // Lazy-load chart on first switch
-      if (_activeSigwxChart === 'asia') _loadJma('asia', _jmaActiveAsia);
-      if (_activeSigwxChart === 'near') _loadJma('near', _jmaActiveNear);
-      if (_activeSigwxChart === 'tc')   _initTyphoonFallback();
-    };
-  });
-
-  // ── Time toggles ─────────────────────────────────────────────────
-  const _bindTimeToggle = (cls, getKey, setKey, category) => {
-    panel.querySelectorAll(`.${cls}`).forEach(btn => {
-      btn.onclick = () => {
-        setKey(btn.dataset.key);
-        panel.querySelectorAll(`.${cls}`).forEach(b => { b.style.borderColor = ''; b.style.color = ''; });
-        btn.style.borderColor = '#c49a3c'; btn.style.color = '#c49a3c';
-        _loadJma(category, getKey());
-      };
-    });
-  };
-  _bindTimeToggle('jma-asia-btn', () => _jmaActiveAsia, k => { _jmaActiveAsia = k; }, 'asia');
-  _bindTimeToggle('jma-near-btn', () => _jmaActiveNear, k => { _jmaActiveNear = k; }, 'near');
-
-  // ── Typhoon iframe fallback ──────────────────────────────────────
-  const _initTyphoonFallback = () => {
-    const iframe   = panel.querySelector('#typhoon-iframe');
-    const fallback = panel.querySelector('#typhoon-fallback');
-    if (!iframe || !fallback || iframe.dataset.watched) return;
-    iframe.dataset.watched = '1';
-    let loaded = false;
-    iframe.onload = () => { loaded = true; };
-    setTimeout(() => {
-      if (!loaded) { iframe.style.display = 'none'; fallback.style.display = 'block'; }
-    }, 8000);
-  };
-
-  // ── Initial load for active panel ────────────────────────────────
-  if (_activeSigwxChart === 'asia') _loadJma('asia', _jmaActiveAsia);
-  if (_activeSigwxChart === 'near') _loadJma('near', _jmaActiveNear);
-  if (_activeSigwxChart === 'tc')   _initTyphoonFallback();
+      </div>`;
+  const iframe = panel.querySelector('#typhoon-iframe');
+  let loaded = false;
+  iframe.onload = () => { loaded = true; };
+  setTimeout(() => { if (!loaded) { iframe.style.display = 'none'; panel.querySelector('#typhoon-fallback').style.display = 'block'; } }, 8000);
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -1166,7 +1073,9 @@ async function _renderTurbli(panel) {
 
   const body = panel.querySelector('#turbli-body');
   try {
-    const d = await _fetchTurbli(depIata, destIata, date, fltNo);
+    const key = `${fltNo}-${depIata}-${destIata}-${date}`, kept = _turbliCache[key];
+    const d = kept && Date.now() - kept.at < 30 * 60000 ? kept.data : await _fetchTurbli(depIata, destIata, date, fltNo);
+    if (d !== kept?.data) _turbliCache[key] = { at: Date.now(), data: d };
     if (!d.line?.length) {
       body.innerHTML = `
         <div class="state-screen" style="min-height:25vh">

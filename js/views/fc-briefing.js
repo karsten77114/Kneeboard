@@ -1,12 +1,13 @@
 // Flight Crew > Briefing
 import store from '../store.js';
 import storage from '../services/storage.js';
-import { preloadElbForFlight, preloadMetarForFlight, fetchGate, fetchAirportWeather } from '../services/api.js';
+import { preloadElbForFlight, preloadMetarForFlight, fetchGate, fetchCic, fetchAirportWeather } from '../services/api.js';
 import { flightTimes, RANK } from '../notam-time.js';
 import { digestNotams, quickTags, navaidImpact } from '../notam-digest.js';
 import { cabinText, melBlocks } from '../cabin-text.js';
-import { formatDateDisplay, fuelStr, fuelTon, weightPct, weightClass, weightColor, showToast, toICAO, localDepDate, metarObsTime, elbWarningHtml, normalizeReg, shouldLoadElb } from '../utils.js';
+import { formatDateDisplay, fuelStr, fuelTon, weightPct, weightClass, weightColor, showToast, toICAO, localDepDate, metarObsTime, elbWarningHtml, normalizeReg, shouldLoadElb, altnList, hhmm, stepFuel } from '../utils.js';
 import * as Gate from './fc-gate.js';
+import { openAltnMap } from './fc-weather.js';
 import { icon } from '../icons.js';
 import { defectBadge, defectListHtml, phaseText } from '../elb-format.js';
 
@@ -119,6 +120,26 @@ async function _autoFillGate() {
     }
   } catch {
     // 靜默失敗，不影響簡報頁其他功能
+  }
+}
+
+// 自動填入 CIC（只有自己班表上的航班查得到）。已有內容就不查，也不覆蓋手動輸入
+const _cicTried = new Map();   // 航班 → 上次查詢時間，避免每次重繪都查
+
+async function _autoFillCic(crewKey) {
+  const d = store.briefing, date = d && localDepDate(d);
+  if (!date || storage.get(crewKey, {}).cic || Date.now() - (_cicTried.get(crewKey) || 0) < 15 * 60000) return;
+  _cicTried.set(crewKey, Date.now());
+  try {
+    const { cic } = await fetchCic(d.flightNumber, date.replace(/-/g, ''));
+    const crew = storage.get(crewKey, {});
+    if (!cic || crew.cic) return;
+    const input = document.querySelector(`#c-cic[data-key="${CSS.escape(crewKey)}"]`);
+    if (input?.value || (input && input === document.activeElement)) return;   // 查詢期間使用者正在輸入
+    storage.set(crewKey, { ...crew, cic });
+    if (input) input.value = cic;
+  } catch (e) {
+    if (e.offline) _cicTried.delete(crewKey);   // 恢復連線後可再查
   }
 }
 
@@ -255,6 +276,7 @@ function _render(container) {
             ${lidoOfpNo ? `<span style="font-family:'JetBrains Mono','SF Mono',monospace;font-size:12px;color:var(--text2);font-weight:700;white-space:nowrap;background:rgba(255,255,255,0.05);padding:2px 8px;border-radius:5px">OFP ${_esc(lidoOfpNo)}</span>` : ''}
           </div>
           <div class="route-box" id="atc-route-box" data-raw="${(d.atsRoute || d.flightRoute || '').replace(/"/g,'&quot;')}">${_extractRoute(d.atsRoute || d.flightRoute)}</div>
+          ${_altnHtml(d)}
         </div>
         <div class="card" id="mel-card">
           <div class="card-title"
@@ -274,6 +296,8 @@ function _render(container) {
   if (!_split) _renderSummary(container.querySelector('#brief-summary'));
   _renderMEL();
   if (!_split) _bindFuel(d.ofp || {});
+  container.querySelectorAll('.alt-r').forEach(el => el.addEventListener('toggle', () => _altOpen.set(el.dataset.k, el.open)));
+  container.querySelectorAll('[data-altmap]').forEach(b => { b.onclick = () => openAltnMap(b.dataset.altmap); });
   // 展開狀態記在模組內，背景更新重繪時才不會自己收起來
   container.querySelectorAll('.nd-tabs button').forEach(btn => btn.addEventListener('click', () => {
     _ndTab = btn.dataset.tab;
@@ -288,9 +312,26 @@ function _render(container) {
   });
 }
 
+// 備降航路：主備降展開，其餘收成一行
+const _altOpen = new Map();
+function _altnHtml(d) {
+  const list = altnList(d);
+  if (!list.length) return '';
+  const note = !d.altnRoutes ? (d._source === 'live' ? '伺服器尚未更新，暫時沒有備降航路' : '這是較早的快取，重新抓取航班後會顯示航路') : 'OFP 未列出航路';
+  return `<div class="alt"><div class="card-title">Alternate Routes</div>${list.map((a, i) => {
+    const k = `${_extraKey(d)}|${a.icao}`, open = _altOpen.get(k) ?? i === 0;
+    const facts = [a.dist && `${a.dist} NM`, a.min && hhmm(a.min), a.fuel && `${_kg(a.fuel)} kg`].filter(Boolean).join(' · ');
+    return `<details class="alt-r${i ? '' : ' alt-main'}" data-k="${_esc(k)}" ${open ? 'open' : ''}>
+      <summary><b>${_esc(a.icao)}</b><span>${a.role}</span><small>${facts}</small></summary>
+      <div class="alt-b"><p>${a.route ? `${a.fl ? `<i>FL${a.fl}</i>` : ''}${_esc(a.route)}` : `<em>${note}</em>`}</p>
+        ${a.points?.length > 1 ? `<button type="button" data-altmap="${_esc(a.icao)}" aria-label="在地圖上看 ${_esc(a.icao)} 備降航路">${icon('map', 20)}</button>` : ''}</div>
+    </details>`;
+  }).join('')}</div>`;
+}
+
 const _fuelWeight = d => `<div class="grid2" style="margin-bottom:10px">
     <div class="card"><div class="card-title">Fuel Plan</div>${_fuelRows(d.ofp || {})}</div>
-    <div class="card"><div class="card-title">Weight</div>${_weightBars(d.weight, d.ofp || {})}</div>
+    <div class="card"><div class="card-title">Weight</div><div id="wt-bars">${_weightBars(d.weight, d.ofp || {}, _extraKg(d))}</div></div>
   </div>`;
 
 // iPad 左欄：航班卡＋油量與重量
@@ -332,6 +373,7 @@ function _renderSummary(el) {
   _loadAirportWeather(dep, dest);
   _bindCrew(crewKey, fltNo, dep, dest, t, cruiseFL, block);
   _autoFillGate();
+  _autoFillCic(crewKey);
 }
 
 // ── Gate Info full page (mounted in-panel with a back bar) ───────
@@ -372,6 +414,7 @@ function _utcOffset(localHHMM, utcStr) {
 
 const _kg = v => (v == null || v === '' ? null : Math.round(v).toLocaleString());
 const _mt = v => (v ? Number(v).toFixed(1) : null);
+const _plusT = t => (t ? `t +${+t.toFixed(2)}` : 't');
 const _extraKey = d => `${d.flightNumber}_${d.date}_${d.ofpNumber || ''}`;
 const _extraKg = d => (_extra.key === _extraKey(d) ? _extra.kg : 0);
 
@@ -407,8 +450,8 @@ function _flightCard(d, { dep, dest, t, o, cruiseFL, block, remaining, crew }) {
       <label for="c-${k}">GATE</label><input id="c-${k}" class="input" type="text" value="${_esc(crew[`${k}_gate`] || '')}" placeholder="${ph}"/><span id="c-${k}-auto" class="fp-auto"></span></div>`;
 
   // FMS 輸入：依 INIT A／INIT B 的順序，重量 t、油量 kg
-  const w = (k, a) => _mt(d.weight?.[k]?.planned || o[a]);
-  const extra = _extraKg(d);
+  const extra = _extraKg(d), wt = _weights(d.weight, o, extra);
+  const over = k => (wt[k].lim && wt[k].pln > wt[k].lim ? 'fms-over' : '');
   const total = o.toFuel != null ? o.toFuel + (o.taxiFuel ?? 0) + extra : null;
   const wc = o.wc != null ? Number(o.wc) : null;
   const cell = (label, val, sub = '', cls = '', id = '') => `<div class="fms-c ${cls}"><span>${label}${sub ? ` <small>${sub}</small>` : ''}</span><b${id ? ` id="${id}"` : ''}>${val ?? '—'}</b></div>`;
@@ -434,12 +477,12 @@ function _flightCard(d, { dep, dest, t, o, cruiseFL, block, remaining, crew }) {
       ${cell('CRZ FL', cruiseFL ? `${_esc(cruiseFL)}${temp ? `<i>/${temp}</i>` : ''}` : null, '', 'fms-k')}
       ${cell('TRIP WIND', wc !== null ? (wc >= 0 ? `+${wc}` : `${wc}`) : null, 'kt', wc < 0 ? 'fms-neg' : 'fms-pos')}
       ${cell('ALTN', o.altnApt ? _esc(toICAO(o.altnApt)) : null)}
-      ${cell('ZFW', w('zfw', 'zfwPln'), 't', 'fms-k')}
-      ${cell('BLOCK', total === null ? null : fuelTon(total), extra ? `t +${_kg(extra)}kg` : 't', 'fms-k', 'fms-block')}
+      ${cell('ZFW', _mt(wt.zfw.pln), 't', 'fms-k')}
+      ${cell('BLOCK', total === null ? null : fuelTon(total), _plusT(extra / 1000), 'fms-k', 'fms-block')}
       ${cell('TAXI', _kg(o.taxiFuel), 'kg')}
       ${cell('RTE RSV', _kg(o.contFuel), 'kg')}
-      ${cell('TOW', w('takeoff', 'towPln'), 't')}
-      ${cell('LDW', w('landing', 'ldwPln'), 't')}
+      ${cell('TOW', _mt(wt.tow.pln), _plusT(wt.tow.pln && extra / 1000), over('tow'), 'fms-tow')}
+      ${cell('LDW', _mt(wt.ldw.pln), 't', over('ldw'))}
       ${cell('ALTN FUEL', _kg(o.altnFuel), 'kg')}
       ${cell('FINAL', _kg(o.finalFuel), 'kg')}
     </div>
@@ -449,7 +492,7 @@ function _flightCard(d, { dep, dest, t, o, cruiseFL, block, remaining, crew }) {
       <summary>${icon('clipboard', 18)}<span>客艙簡報</span><small>${crew.pic ? `PIC ${_esc(crew.pic)}` : ''}</small></summary>
       <div class="fp-form">
         <label>PIC<input id="c-pic" class="input" type="text" placeholder="姓名" value="${_esc(crew.pic||'')}"/></label>
-        <label>CIC<input id="c-cic" class="input" type="text" placeholder="姓名" value="${_esc(crew.cic||'')}"/></label>
+        <label>CIC<input id="c-cic" data-key="${_esc(`crew_${d.flightNumber || '—'}_${d.date || ''}`)}" class="input" type="text" placeholder="姓名" value="${_esc(crew.cic||'')}"/></label>
         <label class="fp-water">WATER %<input id="c-water" class="input" type="number" min="0" max="100" value="${crew.water_pct ?? ''}"/></label>
       </div>
       <textarea id="c-wx" class="input fp-note" placeholder="wx note…" rows="2">${_esc(crew.wx_note||'')}</textarea>
@@ -634,13 +677,14 @@ function _fuelRows(o) {
       <span id="fuel-block-val" style="color:var(--gold);font-size:17px;font-weight:800;font-family:'JetBrains Mono','SF Mono',monospace">${fuelStr(blockFuel + _extraKg(store.briefing))}</span>
     </div>`;
 
+  const extra = _extraKg(store.briefing);
   const captainHtml = `
-    <div class="data-row">
-      <span class="data-label" style="color:var(--text2)">+ Pilot Extra Request</span>
-      <div style="display:flex;align-items:center;gap:6px">
-        <input id="fuel-captain-extra" type="number" min="0" step="100" value="${_extraKg(store.briefing) || ''}" placeholder="0"
-          class="input" style="width:96px;height:44px;text-align:right;padding:4px 8px;font-size:15px">
-        <span style="color:var(--text3);font-size:13px">kg</span>
+    <div class="xf">
+      <label for="fuel-captain-extra">Pilot Extra Request</label>
+      <div class="xf-step${extra ? ' on' : ''}" role="group" aria-label="Pilot Extra Request">
+        <button type="button" data-dir="-1" aria-label="減 100 kg" ${extra ? '' : 'disabled'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <span><input id="fuel-captain-extra" type="number" inputmode="numeric" min="0" step="100" value="${extra || ''}" placeholder="0"><small>kg</small></span>
+        <button type="button" data-dir="1" aria-label="加 100 kg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
       </div>
     </div>`;
 
@@ -653,7 +697,7 @@ function _fuelRows(o) {
   const toFuelHtml = has(o.toFuel) ? `
     <div style="background:var(--surface);border-radius:8px;padding:8px 12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
       <span style="font-weight:700">Takeoff Fuel</span>
-      <span style="color:var(--gold);font-size:17px;font-weight:800;font-family:'JetBrains Mono','SF Mono',monospace">${fuelStr(toFuel)}</span>
+      <span style="color:var(--gold);font-size:17px;font-weight:800;font-family:'JetBrains Mono','SF Mono',monospace" id="fuel-to-val">${fuelStr(toFuel + _extraKg(store.briefing))}</span>
     </div>` : '';
 
   // Order: Total → Pilot Extra → Taxi → Takeoff → detail rows
@@ -665,30 +709,60 @@ function _bindFuel(o) {
   const display = document.getElementById('fuel-block-val');
   if (!input || !display) return;
   const base = (o.toFuel ?? 0) + (o.taxiFuel ?? 0);
-  input.addEventListener('input', () => {
-    const extra = Math.max(0, parseInt(input.value, 10) || 0);
-    _extra = { key: _extraKey(store.briefing), kg: extra };
+  const box = input.closest('.xf-step'), [minus, plus] = box.querySelectorAll('button');
+  const key = _extraKey(store.briefing);
+  const set = extra => {
+    // 輸入途中背景換了 OFP：不可把這個數字記到新 OFP，離開欄位讓畫面重繪
+    if (_extraKey(store.briefing) !== key) { input.blur(); return; }
+    _extra = { key, kg: extra };
+    box.classList.toggle('on', extra > 0);
+    minus.disabled = !extra;
     display.textContent = fuelStr(base + extra);
-    const cell = document.getElementById('fms-block');   // 首卡的 BLOCK FUEL 一起更新
-    if (cell && o.toFuel != null) { cell.textContent = fuelTon(base + extra); cell.parentElement.querySelector('small').textContent = extra ? `t +${_kg(extra)}kg` : 't'; }
-  });
+    // 起飛油量、首卡 BLOCK／TOW 與 TOW 餘裕一起更新；LDW 維持 OFP 計畫值
+    const to = document.getElementById('fuel-to-val'), bars = document.getElementById('wt-bars');
+    if (to) to.textContent = fuelStr((o.toFuel ?? 0) + extra);
+    const weight = store.briefing?.weight, { tow } = _weights(weight, o, extra);
+    if (bars) bars.innerHTML = _weightBars(weight, o, extra);
+    const put = (id, val, plus, over) => {
+      const cell = document.getElementById(id);
+      if (!cell || val == null) return;
+      cell.textContent = val;
+      cell.parentElement.querySelector('small').textContent = _plusT(plus);
+      cell.parentElement.classList.toggle('fms-over', !!over);
+    };
+    if (o.toFuel != null) put('fms-block', fuelTon(base + extra), extra / 1000);
+    put('fms-tow', _mt(tow.pln), extra / 1000, tow.lim && tow.pln > tow.lim);
+  };
+  input.addEventListener('input', () => set(Math.max(0, parseInt(input.value, 10) || 0)));
+  const step = dir => { const kg = stepFuel(_extraKg(store.briefing), dir); set(kg); input.value = kg || ''; };
+  for (const btn of [minus, plus]) {
+    // 點一下走 click（捲動時碰到不會誤改）；按住 0.45 秒後連續加減，放開或畫面重繪就停
+    const dir = +btn.dataset.dir;
+    let timer = 0, held = false;
+    const stop = () => { clearTimeout(timer); timer = 0; };
+    const run = () => { if (!btn.isConnected || btn.disabled || document.hidden) return stop(); held = true; step(dir); timer = setTimeout(run, 130); };
+    btn.addEventListener('pointerdown', e => { if (e.button) return; held = false; stop(); timer = setTimeout(run, 450); window.addEventListener('blur', stop, { once: true }); });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, stop);
+    btn.addEventListener('contextmenu', e => e.preventDefault());
+    btn.addEventListener('click', e => { if (held && e.detail) held = false; else step(dir); });   // detail 0＝鍵盤
+  }
 }
 
 // ── Weight ───────────────────────────────────────────────────────
 
-function _weightBars(weight, o) {
-  const rows = [
-    { label: 'ZFW', pln: weight?.zfw?.planned,    lim: weight?.zfw?.limit },
-    { label: 'TOW', pln: weight?.takeoff?.planned, lim: weight?.takeoff?.limit },
-    { label: 'LDW', pln: weight?.landing?.planned, lim: weight?.landing?.limit },
-  ];
-  const ofp = [
-    { label: 'ZFW', pln: o.zfwPln, lim: o.zfwLim },
-    { label: 'TOW', pln: o.towPln, lim: o.towLim },
-    { label: 'LDW', pln: o.ldwPln, lim: o.ldwLim },
-  ];
-  const eff   = rows.some(r => r.pln && r.lim) ? rows : ofp;
-  const valid = eff.filter(w => w.pln && w.lim);
+// 計畫重量與限重（t），Pilot Extra 只加在 TOW；LIDO 與 OFP 擇一來源
+function _weights(weight, o, extra = 0) {
+  const one = (w, pln, lim, plus = 0) => { const p = w?.planned || pln; return { pln: p ? p + plus : null, lim: (w?.planned && w?.limit) || lim || w?.limit || null }; };
+  return {
+    zfw: one(weight?.zfw, o.zfwPln, o.zfwLim),
+    tow: one(weight?.takeoff, o.towPln, o.towLim, extra / 1000),
+    ldw: one(weight?.landing, o.ldwPln, o.ldwLim),
+  };
+}
+
+function _weightBars(weight, o, extra = 0) {
+  const w = _weights(weight, o, extra);
+  const valid = [['ZFW', w.zfw], ['TOW', w.tow], ['LDW', w.ldw]].map(([label, v]) => ({ label, ...v })).filter(v => v.pln && v.lim);
   if (!valid.length) return '<div style="color:var(--text3);font-size:13px">暫無重量資料</div>';
   return valid.map(w => {
     const pct = weightPct(w.pln, w.lim);
@@ -701,7 +775,7 @@ function _weightBars(weight, o) {
       <div class="w-bar-track"><div class="w-bar-fill ${cls}" style="width:${pct}%"></div></div>
       <div class="w-bar-nums">
         <span>${w.pln.toFixed(1)}</span>
-        <span>MAX ${w.lim.toFixed(1)} t・餘裕 ${(w.lim - w.pln).toFixed(1)}</span>
+        <span${w.pln > w.lim ? ' class="w-over"' : ''}>MAX ${w.lim.toFixed(1)} t・${w.pln > w.lim ? `超過 ${Math.max(0.1, w.pln - w.lim).toFixed(1)}` : `餘裕 ${(w.lim - w.pln).toFixed(1)}`}</span>
       </div>
     </div>`;
   }).join('');

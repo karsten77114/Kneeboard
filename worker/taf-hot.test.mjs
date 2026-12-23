@@ -1,7 +1,8 @@
 // TAF 時間軸、飛行類別、除冰 HOT 查表
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ceilText, parseTaf, tafAt, tafSlices, tafWindow, metarCat, decodeMetar } from '../js/taf.js';
+import { ceilText, parseTaf, tafAt, tafSlices, tafWindow, quietText, metarCat, decodeMetar } from '../js/taf.js';
+import { flightWindow, tafLineHtml } from '../js/views/taf-line.js';
 import { FLUIDS, CONDITIONS, lookupHot, lookupAllowance, snowIntensity, suggestCondition, allowanceRow, tighten, fullTable, isTypeI } from '../js/hot.js';
 
 const D = (d, h, mi = 0) => Date.UTC(2027, 0, d, h, mi);
@@ -127,4 +128,18 @@ const suggestedNone = reason => ({ kind: 'none', reason });
 
 test('較低雲層高度不明時，不可把上層高度當雲幕', () => {
   assert.equal(ceilText(decodeMetar('RJFF 220830Z 9999 BKN/// OVC020 11/04')), '不明');
+});
+
+test('低於 VFR 又沒有注意項目時，不說「無需特別注意」', () => {
+  assert.match(quietText(0), /無需特別注意/);
+  for (const c of [1, 2, 3, null]) assert.doesNotMatch(quietText(c), /無需特別注意/);
+});
+
+test('航路機場的時間軸停在預計最接近時刻，沒有時刻就不標', () => {
+  const ft = { off: D(1, 0), on: D(1, 12) }, at = D(1, 6);
+  assert.deepEqual(flightWindow('WX', ft, at), { at, from: D(1, 5), to: D(1, 7), label: '最接近', span: '最接近 ±1h' });
+  assert.equal(flightWindow('WX', ft), null);
+  const html = tafLineHtml('RJFF', 'TAF RJFF 010000Z 0100/0206 18010KT 9999 FEW030', D(1, 0), flightWindow('WX', ft, at));
+  assert.match(html, /最接近 ±1h/);
+  assert.match(html, new RegExp(`value="${at}"`));
 });

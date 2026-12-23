@@ -1,5 +1,8 @@
 import { AccountVault, resolveSavedCredentials, handleAccounts } from './accounts.js';
 import { checkAccess } from './access.js';
+import { altnRoutes } from './altn.js';
+import { handleCic } from './cic.js';
+import { fetchAtisSections } from './atis.js';
 export { AccountVault };
 
 // Kneeboard — Cloudflare Worker
@@ -1914,6 +1917,9 @@ async function handleRequest(request, env) {
       });
     }
 
+    // GET /api/cic?flight=JX102&date=YYYYMMDD（起飛地當地日期）— 自己班表上航班的 CIC
+    if (url.pathname === '/api/cic' && request.method === 'GET') return handleCic(url, env, headers);
+
     // POST /auth/login — 自動登入（帳密由 Worker secrets 提供）
     if (url.pathname === '/auth/login' && request.method === 'POST') {
       const { username: userId, password } = await resolveSavedCredentials(env, 'lido');
@@ -2034,11 +2040,14 @@ async function handleRequest(request, env) {
       const apliFileId  = parsed.fileIds?.APLI;
       const notamFileId = parsed.fileIds?.NOTAM;
 
-      const [ofpText, atsText, apliText, notamText] = await Promise.all([
+      const xmlFileId   = parsed.fileIds?.OFPXML;   // 只用來取備降航路座標，拿不到不影響簡報
+
+      const [ofpText, atsText, apliText, notamText, ofpXml] = await Promise.all([
         ofpFileId   ? fetchDocument(legId, ofpFileId,   buildLidoHeaders(session, 'GetDocOFP'),    true) : Promise.resolve(null),
         atsFileId   ? fetchDocument(legId, atsFileId,   buildLidoHeaders(session, 'GetDocATS'),    true) : Promise.resolve(null),
         apliFileId  ? fetchDocument(legId, apliFileId,  buildLidoHeaders(session, 'GetDocAPLI'),   true) : Promise.resolve(null),
         notamFileId ? fetchDocument(legId, notamFileId, buildLidoHeaders(session, 'GetDocNOTAM'),  true) : Promise.resolve(null),
+        xmlFileId   ? Promise.race([fetchDocument(legId, xmlFileId, buildLidoHeaders(session, 'GetDocOFP'), true), new Promise(r => setTimeout(r, 12000, null))]).catch(() => null) : null,
       ]);
 
       // 只做補充解析（STD local time 等 OFP 文字獨有的資訊）
@@ -2083,9 +2092,12 @@ async function handleRequest(request, env) {
       const depIcao  = normIcao(parsed.dep);
       const destIcao = normIcao(parsed.dest);
 
+      const altnList = altnRoutes(ofpText, ofpXml);
+
       // Merge all airport sources
       const allWxAirports = [...new Set([
         ...(ofpExtra.wxAirports || []),
+        ...altnList.map(a => a.icao),
         ...apliAirports,
       ])];
 
@@ -2119,6 +2131,7 @@ async function handleRequest(request, env) {
         ofp: { ...ofpExtra, flight: flightNum, dep: depIcao, dest: destIcao },
         wxAirports: allWxAirports,
         notamText: notamText || null,
+        altnRoutes: altnList,   // [{ icao, dist, fl, min, fuel, route, points:[[緯度,經度,名稱]] }]，第一個是主備降
         routePoints: parseOFPWaypoints(ofpText),  // 從 OFP 文字解析的航路點座標
         raw: {
           ofpPreview:   ofpText   ? ofpText.substring(0, 800)  : null,
@@ -2477,7 +2490,7 @@ async function handleRequest(request, env) {
       }
     }
 
-    // GET /atis?icao=RCTP — 抓取 atis.guru D-ATIS 並解析回傳 JSON
+    // GET /atis?icao=RCTP — D-ATIS（來源與共用判斷見 atis.js）
     if (url.pathname === '/atis' && request.method === 'GET') {
       const icao = (url.searchParams.get('icao') || '').trim().toUpperCase();
       if (!icao || !/^[A-Z]{3,4}$/.test(icao)) {
@@ -2486,30 +2499,7 @@ async function handleRequest(request, env) {
         });
       }
       try {
-        const resp = await fetch(`https://atis.guru/atis/${icao}`, {
-          headers: { 'User-Agent': 'Mozilla/5.0 (compatible)', 'Accept': 'text/html,*/*' }
-        });
-        if (!resp.ok) throw new Error(`atis.guru HTTP ${resp.status}`);
-        const html = await resp.text();
-
-        const titlePattern = /<h5[^>]*class="card-title"[^>]*>([\s\S]*?)<\/h5>/gi;
-        const atisPattern  = /<div[^>]*class="atis"[^>]*>([\s\S]*?)<\/div>/gi;
-        const titles = [], texts = [];
-        let m;
-        while ((m = titlePattern.exec(html)) !== null)
-          titles.push(m[1].trim().replace(/<[^>]*>/g, '').trim());
-        while ((m = atisPattern.exec(html)) !== null) {
-          texts.push(m[1]
-            .replace(/&#xA;/g, '\n').replace(/&#xD;/g, '').replace(/&#x9;/g, '  ')
-            .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-            .replace(/<[^>]*>/g, '').trim());
-        }
-
-        const sections = texts.map((text, i) => ({
-          title: titles[i] || (i === 0 ? 'ATIS' : `Info ${i + 1}`),
-          text,
-        }));
-
+        const sections = await fetchAtisSections(icao);
         return new Response(JSON.stringify({ icao, sections, fetchedAt: new Date().toISOString() }), {
           headers: { ...headers, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' }
         });
@@ -2575,6 +2565,44 @@ async function handleRequest(request, env) {
     }
 
     // GET /api/weather/metar?icao=RCTP — NOAA METAR+TAF proxy（免費，無需 API key）
+    // GET /api/opspecs — 公司核准機場（KV opspecs，由 scripts/build_opspecs.py --upload 更新）。公司資料：未設定通行碼時也不公開
+    if (url.pathname === '/api/opspecs' && request.method === 'GET') {
+      const h = { ...headers, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+      if (!String(env.APP_PASSCODE || '').trim()) return new Response(JSON.stringify({ error: 'passcode_not_configured' }), { status: 403, headers: h });
+      const data = env.NOTICES_KV ? await env.NOTICES_KV.get('opspecs') : null;
+      return new Response(data || JSON.stringify({ error: 'not_uploaded' }), { status: data ? 200 : 404, headers: h });
+    }
+
+    // GET /api/weather/metar?ids=RCTP,RJAA,…（最多 120 個）— 各機場最新一則 METAR，供地圖使用
+    if (url.pathname === '/api/weather/metar' && request.method === 'GET' && url.searchParams.has('ids')) {
+      const h = { ...headers, 'Content-Type': 'application/json' };
+      const ids = [...new Set(url.searchParams.get('ids').toUpperCase().split(','))];
+      if (ids.length > 120 || !ids.every(i => /^[A-Z]{4}$/.test(i))) {
+        return new Response(JSON.stringify({ error: 'invalid ICAO' }), { status: 400, headers: h });
+      }
+      try {
+        // 一次問太多站容易逾時：每 30 站一批，部分失敗仍回傳其餘，並列出沒問到的
+        const parts = [];
+        for (let i = 0; i < ids.length; i += 30) parts.push(ids.slice(i, i + 30));
+        const got = await Promise.allSettled(parts.map(async p => {
+          const res = await fetch(`https://aviationweather.gov/api/data/metar?ids=${p.join(',')}&format=json`, { signal: AbortSignal.timeout(12000) });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.status === 204 ? [] : res.json();
+        }));
+        if (got.every(g => g.status === 'rejected')) throw new Error(got[0].reason?.message || '查詢失敗');
+        const failed = parts.filter((_, i) => got[i].status === 'rejected').flat();
+        const list = got.flatMap(g => (Array.isArray(g.value) ? g.value : []));
+        const best = {};
+        for (const m of list) {
+          if (ids.includes(m.icaoId) && m.rawOb && !(best[m.icaoId]?.obsTime >= m.obsTime)) best[m.icaoId] = m;
+        }
+        const metars = Object.fromEntries(Object.entries(best).map(([k, m]) => [k, m.rawOb]));
+        return new Response(JSON.stringify({ metars, failed, fetchedAt: new Date().toISOString() }), { headers: { ...h, 'Cache-Control': failed.length ? 'no-store' : 'public, max-age=300' } });
+      } catch (e) {
+        return new Response(JSON.stringify({ error: e.message }), { status: 502, headers: h });
+      }
+    }
+
     if (url.pathname === '/api/weather/metar' && request.method === 'GET') {
       const icao = (url.searchParams.get('icao') || '').trim().toUpperCase();
       if (!icao || !/^[A-Z]{3,4}$/.test(icao)) {

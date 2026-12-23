@@ -1,7 +1,7 @@
 // Shared utility functions
 
 // 應用程式版本號（升版時同步更新 sw.js 的 CACHE）
-export const APP_VERSION = 'v80';
+export const APP_VERSION = 'v81';
 
 // IATA → ICAO mapping (covers Star Lux network + common alternates)
 const _IATA2ICAO = {
@@ -51,13 +51,6 @@ export function toIATA(code) {
   const u = String(code).trim().toUpperCase().split('/')[0];
   if (/^[A-Z]{3}$/.test(u)) return u;  // already IATA
   return _ICAO2IATA[u] || u;
-}
-
-// 夜間降亮：整頁再壓暗並改用暖色文字（樣式在 css/base.css 的 html.night）
-export const nightMode = () => { try { return localStorage.getItem('kb_night') === '1'; } catch { return false; } };
-export function setNightMode(on) {
-  try { on ? localStorage.setItem('kb_night', '1') : localStorage.removeItem('kb_night'); } catch { /* 無法儲存時只套用本次 */ }
-  document.documentElement.classList.toggle('night', on);
 }
 
 // 油量 kg → 公噸，無條件進位到 0.1（FMS 只能輸入 t，寧可多不可少）
@@ -243,3 +236,29 @@ export function parseMetarForWidget(metarStr) {
 
   return { temp, condition, emoji };
 }
+
+// D-ATIS 收到時間：「12/20 1843Z・56 小時前」。ATIS 通常每小時更新，超過 90 分鐘視為過舊。
+export function atisAge(receivedAt, now = Date.now()) {
+  const t = Date.parse(receivedAt || '');
+  if (Number.isNaN(t)) return { text: '收到時間不明', old: true };
+  const min = Math.max(0, Math.round((now - t) / 60000)), iso = new Date(t).toISOString();
+  const ago = min < 1 ? '剛剛' : min < 90 ? `${min} 分鐘前` : `${Math.round(min / 60)} 小時前`;
+  return { text: `${iso.slice(5, 7)}/${iso.slice(8, 10)} ${iso.slice(11, 13)}${iso.slice(14, 16)}Z・${ago}`, old: min >= 90 };
+}
+
+// 主備降：簡報欄位優先，沒有就用 OFP 的第一條備降航路
+export function mainAltn(b) {
+  return toICAO(b?.ofp?.altnApt || b?.ofp?.altn || b?.altn || b?.alternate || b?.altnRoutes?.[0]?.icao || '') || '';
+}
+
+// OFP 的目的地備降，主備降在前：[{ icao, role:'ALTN'|'ALT2'…, dist, fl, min, fuel, route, points }]
+export function altnList(b) {
+  const main = mainAltn(b), all = (b?.altnRoutes || []).map(a => ({ ...a, icao: toICAO(a.icao) }));
+  const first = all.find(a => a.icao === main) || (main ? { icao: main, fuel: b?.ofp?.altnFuel, route: '', points: [] } : null);
+  return [...(first ? [first] : []), ...all.filter(a => a.icao !== main).slice(0, 3)].map((a, i) => ({ ...a, role: i ? `ALT${i + 1}` : 'ALTN' }));
+}
+
+export const hhmm = min => `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`;
+
+// 油量加減：對齊到 100 的倍數，不低於 0（250 按加 → 300，按減 → 200）
+export const stepFuel = (kg, dir, unit = 100) => Math.max(0, dir > 0 ? (Math.floor(kg / unit) + 1) * unit : (Math.ceil(kg / unit) - 1) * unit);

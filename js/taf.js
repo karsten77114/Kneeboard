@@ -142,6 +142,9 @@ export function watchItems(s) {
   return out;
 }
 
+// 沒有列出注意項目時的說明；低於 VFR 就不能說沒事
+export const quietText = cat => (cat === 0 ? '無需特別注意的天氣' : cat === null ? '資料不足，無法判定' : '雲幕或能見度低於 VFR');
+
 // 時段內最差天氣：{ cat, items:[文字], covered }。covered=false 表示 TAF 未涵蓋整個時段
 export function tafWindow(taf, from, to) {
   const covered = from >= taf.from && to <= taf.to;

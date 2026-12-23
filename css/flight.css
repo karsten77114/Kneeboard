@@ -42,7 +42,8 @@
 .fms-c i { font-style: normal; font-size: 14px; }
 .fms-c { padding-left: 8px; }
 .fms-k b { color: var(--gold-lt); }
-.fms-neg b { color: #fb8a94; } .fms-pos b { color: var(--green); }
+.fms-neg b, .fms-over b { color: #fb8a94; }
+.w-over { color: #fb8a94; font-weight: 700; } .fms-pos b { color: var(--green); }
 .fms-line { display: flex; align-items: baseline; gap: 8px; padding: 8px 4px; font-size: 11px; font-weight: 600; color: var(--text2); border-bottom: 1px solid var(--border); }
 .fms-line b { font-family: var(--mono); font-size: 14px; color: var(--text); }
 .fms-line small { font-family: var(--mono); font-size: 12px; }
@@ -175,3 +176,44 @@
 .elb-log b { margin-right: 4px; color: var(--gold-lt); }
 .elb-act { font-size: 12px; color: var(--text2); white-space: pre-line; }
 .elb-more { margin-top: 5px; font-size: 12px; color: var(--text2); }
+
+/* ── Briefing：備降航路 ── */
+.alt { margin-top: 14px; }
+.alt-r { border: 1px solid var(--border); border-radius: 10px; background: rgba(0,0,0,.18); }
+.alt-r + .alt-r { margin-top: 6px; }
+.alt-main { border-color: rgba(255,255,255,.22); }
+.alt-r summary { min-height: 44px; display: flex; align-items: center; gap: 7px; padding: 0 10px 0 12px; cursor: pointer; list-style: none; }
+.alt-r summary::-webkit-details-marker { display: none; }
+.alt-r summary b { font-family: var(--mono); font-size: 16px; }
+.alt-r summary span { padding: 1px 6px; border-radius: 4px; background: #a9a498; color: #17150f; font-size: 10px; font-weight: 800; }
+.alt-main summary span { background: #efece4; }
+.alt-r summary small { margin-left: auto; font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: -.6px; white-space: nowrap; color: var(--text2); }
+.alt-r summary::after { content: '›'; font-size: 18px; color: var(--text2); transition: transform .15s; }
+.alt-r[open] summary::after { transform: rotate(90deg); }
+.alt-b { display: flex; align-items: center; gap: 10px; padding: 0 12px 10px; }
+.alt-b p { flex: 1; min-width: 0; font: 600 14px/1.6 var(--mono); overflow-wrap: anywhere; }
+.alt-b i { margin-right: 8px; font-style: normal; color: var(--text2); }
+.alt-b em { font: 500 13px/1.5 'Plus Jakarta Sans',sans-serif; color: var(--text2); }
+.alt-b button { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid rgba(196,154,60,.45); border-radius: 10px; background: none; color: var(--gold-lt); cursor: pointer; }
+
+/* ── Pilot Extra Request 加減控制 ── */
+.xf { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.xf > label { flex: 1; min-width: 0; font-size: 14px; line-height: 1.35; color: var(--text2); }
+.xf-step { flex: 0 0 180px; display: flex; align-items: center; height: 52px; padding: 4px; border: 1px solid var(--border); border-radius: 26px;
+  background: rgba(0,0,0,.32); box-shadow: inset 0 1px 3px rgba(0,0,0,.45); transition: border-color .2s, box-shadow .2s; }
+.xf-step.on { border-color: rgba(212,180,106,.55); box-shadow: inset 0 1px 3px rgba(0,0,0,.45), 0 0 14px rgba(196,154,60,.14); }
+.xf-step:focus-within { border-color: var(--gold); }
+.xf-step button { flex: none; width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  background: linear-gradient(#4a453c, #37332c); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.12);
+  transition: transform .1s, opacity .2s; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.xf-step button:last-child { background: linear-gradient(#d9b866, #b98f35); color: #1b160b; }
+.xf-step button:active { transform: scale(.92); }
+.xf-step button:disabled { opacity: .35; cursor: default; }
+.xf-step button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.xf-step svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; pointer-events: none; }
+.xf-step > span { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; }
+.xf-step input { width: 100%; height: 26px; padding: 0; border: 0; outline: 0; background: none; color: var(--text); font: 700 19px var(--mono); text-align: center; appearance: textfield; -moz-appearance: textfield; }
+.xf-step input::-webkit-inner-spin-button, .xf-step input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.xf-step input::placeholder { color: var(--text3); }
+.xf-step small { font-size: 11px; line-height: 1; color: var(--text2); }
+.xf-step.on input { color: var(--gold-lt); }

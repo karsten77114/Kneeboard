@@ -180,8 +180,6 @@ body.sb-closed #searchbar { display: none; }
   cursor: pointer; flex-shrink: 0; line-height: 1;
 }
 .sb-nav-btn:active { opacity: .6; }
-.sb-night { margin-left: auto; }
-.sb-night[aria-pressed=true] { background: var(--gold); color: #1a1408; }
 .sb-date-input {
   height: 44px; padding: 0 6px;
   font-size: 13px; font-family: 'JetBrains Mono','SF Mono',monospace;

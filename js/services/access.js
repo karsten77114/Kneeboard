@@ -7,8 +7,9 @@ const KEY = 'access_key';
 export const hasAccessKey = () => !!storage.get(KEY);
 
 function passcodeError() {
-  const e = new Error('需要通行碼，請到「設定」輸入');
+  const e = new Error('需要通行碼');
   e.passcode = true;
+  globalThis.window?.dispatchEvent?.(new Event('kb-passcode'));   // app.js 會跳出輸入卡
   return e;
 }
 

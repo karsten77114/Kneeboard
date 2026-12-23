@@ -4,6 +4,7 @@
 
 import store from '../store.js';
 import { toICAO } from '../utils.js';
+import { buildIndex, searchNotams, snippet } from '../notam-search.js';
 import { extractShapes, shapeLabel, splitNotams, notamBody, unwrapLons } from '../notam-parse.js';
 
 // ── Airport lat/lon for great-circle route drawing ───────────────────
@@ -11,7 +12,7 @@ const _APT_LL = {
   // Taiwan
   RCTP:[25.0777,121.2320], RCKH:[22.5771,120.3498], RCSS:[25.0694,121.5522],
   RCQC:[23.5687,119.6277], RCYU:[23.9769,121.6166], RCDI:[24.4327,118.3597],
-  RCNN:[22.9501,120.2063], RCFN:[22.7551,121.1017],
+  RCNN:[22.9501,120.2063], RCMQ:[24.2647,120.6208], RCFN:[22.7551,121.1017],
   // Japan
   RJAA:[35.7647,140.3864], RJTT:[35.5494,139.7798], RJBB:[34.4273,135.2440],
   RJOO:[34.7855,135.4380], RJGG:[34.8583,136.8052], RJFF:[33.5853,130.4511],
@@ -49,6 +50,8 @@ const _APT_LL = {
   PHNL:[21.3187,-157.9224], PHOG:[20.8986,-156.4305], PHKO:[19.7388,-156.0456],
   PHLI:[21.9760,-159.3386], PHTO:[19.7213,-155.0484],
   PGUM:[13.4834,144.7964], PGSN:[15.1190,145.7291],
+  // Europe / other gateways
+  LKPR:[50.1008,14.2600], KPHX:[33.4343,-112.0116], PANC:[61.1744,-149.9964],
   // Middle East
   OMDB:[25.2528,55.3644], OTHH:[25.2731,51.6080], OMAA:[24.4330,54.6511],
 };
@@ -71,6 +74,8 @@ let _visible    = new Set();
 let _layerMap   = {};     // notam.id → leaflet layer
 let _refLon     = null;   // 航路中心經度（用於 NOTAM 座標換日線對齊）
 let _collapsed  = new Set();  // 已摺疊的分類 key
+let _index      = [];     // 全部 NOTAM（含無座標），供搜尋
+let _focus      = null;   // 目前跳轉的標示圖層
 
 // 把經度調整到與 _refLon 最接近的等效值（±360），解決太平洋航線換日線問題
 function _wrapLon(lon) {
@@ -101,7 +106,7 @@ export function mount(container) {
 export function unmount() {
   if (_map) { _map.remove(); _map = null; }
   _notamLG = null; _routeLG = null; _notams = []; _visible.clear(); _layerMap = {};
-  _collapsed.clear(); _refLon = null;
+  _collapsed.clear(); _refLon = null; _index = []; _focus = null;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -122,6 +127,11 @@ function _render(container) {
 
   container.innerHTML = `
     <div class="notam-page">
+      <div class="notam-search">
+        <input id="notam-q" class="input" type="search" placeholder="搜尋 NOTAM 編號、機場或內文，例 B5797、RCTP TWY" aria-label="搜尋 NOTAM"
+               autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search">
+        <div id="notam-hits" class="notam-hits" hidden></div>
+      </div>
       <div class="notam-sidebar">
         <div class="card" style="padding:12px">
           ${headerHtml}
@@ -139,14 +149,25 @@ function _render(container) {
     <style>
       .notam-page {
         display: grid;
-        grid-template-columns: 300px 1fr;
+        grid-template-columns: 300px 1fr; grid-template-rows: auto minmax(0,1fr);
         gap: 10px;
         height: calc(100dvh - var(--topbar-h) - var(--searchbar-h) - var(--tabbar-h) - 44px);
         padding: 10px;
         overflow: hidden;
       }
+      .notam-search { grid-column: 1 / -1; position: relative; z-index: 60; }
+      .notam-search .input { width: 100%; min-height: 46px; font-size: 16px; }
+      .notam-hits { position: absolute; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: min(56dvh, 480px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.6); }
+      .notam-hit { display: block; width: 100%; min-height: 56px; padding: 8px 14px; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--text); text-align: left; font-family: inherit; cursor: pointer; }
+      .notam-hit-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text2); }
+      .notam-hit-top b { font: 700 15px var(--mono); color: var(--gold); }
+      .notam-hit-top i { margin-left: auto; font-style: normal; }
+      .notam-hit p { margin-top: 2px; font-size: 13px; line-height: 1.5; color: var(--text2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .notam-hit.open p { display: block; white-space: pre-wrap; font-family: var(--mono); color: var(--text); }
+      .notam-hits-none { padding: 14px; font-size: 13px; color: var(--text2); }
+      .notam-item.focus { border-color: var(--gold); background: rgba(196,154,60,.14); }
       .notam-sidebar { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-      .notam-map-wrap { position: relative; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border); }
+      .notam-map-wrap { position: relative; isolation: isolate; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border); }
       #notam-map { width: 100%; height: 100%; z-index: 1; }
 
       .notam-auto-header {
@@ -214,16 +235,18 @@ function _render(container) {
       .notam-popup-id { font-size: 14px; font-weight: 800; font-family: var(--mono); color: #111; margin-bottom: 6px; }
       .notam-popup-badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 700; color: #fff; margin-left: 8px; }
       .notam-popup-row { font-size: 12px; color: #444; margin: 3px 0; }
-      .notam-popup-text { font-size: 12px; color: #666; margin-top: 8px; font-family: var(--mono); white-space: pre-wrap; max-height: 120px; overflow-y: auto; border-top: 1px solid #eee; padding-top: 6px; }
+      .notam-popup-text { font-size: 12px; color: #666; margin-top: 8px; font-family: var(--mono); white-space: pre-wrap; max-height: 190px; overflow-y: auto; border-top: 1px solid #eee; padding-top: 6px; }
 
       @media (max-width: 860px) {
-        .notam-page { grid-template-columns: 1fr; height: auto; overflow: visible; }
+        .notam-page { grid-template-columns: 1fr; grid-template-rows: none; height: auto; overflow: visible; }
+        .notam-search { order: -2; }
         .notam-map-wrap { height: 420px; order: -1; }
       }
     </style>
   `;
 
   _renderLegend();
+  _bindSearch();
 
   if (!hasAuto) {
     document.getElementById('btn-notam-scan').onclick  = _scanManual;
@@ -267,6 +290,7 @@ function _scanManual() {
   if (!text) return;
   if (_notamLG) _notamLG.clearLayers();
   _notams = []; _visible.clear(); _layerMap = {};
+  _clearFocus();
   const parsed = _parseNotams(text);
   _applyNotams(parsed);
   setTimeout(() => _fitAll(), 200);
@@ -277,7 +301,8 @@ function _clearAll() {
   if (inp) inp.value = '';
   if (_notamLG) _notamLG.clearLayers();
   if (_routeLG) _routeLG.clearLayers();
-  _notams = []; _visible.clear(); _layerMap = {};
+  _notams = []; _visible.clear(); _layerMap = {}; _index = [];
+  _clearFocus();
   _renderList();
   _map?.setView([23.8, 121.0], 7);
 }
@@ -351,6 +376,7 @@ function _greatCircle(lat1, lon1, lat2, lon2, n) {
 // ─────────────────────────────────────────────────────────────────────
 // NOTAM parsing
 function _parseNotams(text) {
+  _index = buildIndex(text);
   // LIDO NOTAM bulletin 內含 <b>...</b> 等 HTML 標籤，先清除
   const clean = text.replace(/<\/?[a-z][^>]*>/gi, '');
   const out = [], count = new Map(), seen = new Set();
@@ -359,7 +385,7 @@ function _parseNotams(text) {
     if (!n.shapes.length && !n.warnings.length) continue;
     // 同一則會在多個機場段落重複列出：內容相同只留一份；編號相同但內容不同則加序號，
     // 否則圖層互相覆蓋，取消勾選也關不掉
-    const sig = n.id + JSON.stringify(n.shapes) + n.excerpt;
+    const sig = n.id + JSON.stringify(n.shapes) + n.text;
     if (seen.has(sig)) continue;
     seen.add(sig);
     const k = (count.get(n.id) || 0) + 1;
@@ -381,12 +407,7 @@ function _parseOneNotam(id, text) {
   const { shapes, warnings } = extractShapes(body);
   text = body;
 
-  // Short excerpt of text for popup
-  const excerpt = text
-    .replace(/[A-Z]\)\s*/g, ' ').replace(/\s{2,}/g, ' ').trim()
-    .slice(0, 600);
-
-  return { id, cat, alt, vld, shapes, warnings, shapeLabel: shapeLabel(shapes), excerpt };
+  return { id, rawId: id, text: body, cat, alt, vld, shapes, warnings, shapeLabel: shapeLabel(shapes) };
 }
 
 // Classify by Q-code then keywords
@@ -473,7 +494,7 @@ function _buildLayer(n) {
   const group = L.layerGroup();
   const isVolcano = n.cat === 'volcanic';
 
-  const bind = l => l.bindPopup(popup, { maxWidth: 340 }).addTo(group);
+  const bind = l => l.bindPopup(popup, { minWidth: 240, maxWidth: 340 }).addTo(group);
   const volcano = latlng => { if (isVolcano) _volcanoMarker(latlng, popup).addTo(group); };
 
   for (const s of n.shapes) {
@@ -502,7 +523,7 @@ function _volcanoMarker(latlng, popup) {
     iconSize: [26, 26],
     iconAnchor: [13, 22],
   });
-  return L.marker(latlng, { icon, zIndexOffset: 1000 }).bindPopup(popup, { maxWidth: 340 });
+  return L.marker(latlng, { icon, zIndexOffset: 1000 }).bindPopup(popup, { minWidth: 240, maxWidth: 340 });
 }
 
 // 多邊形/線段的幾何中心（取頂點平均）
@@ -525,7 +546,7 @@ function _buildPopup(n) {
   ${n.warnings.map(w => `<div class="notam-popup-row" style="color:#b45309;font-weight:700">⚠️ ${w}</div>`).join('')}
   ${n.alt         ? `<div class="notam-popup-row">高度：${n.alt}</div>` : ''}
   ${validStr      ? `<div class="notam-popup-row" style="color:var(--text3)">生效：${validStr}</div>` : ''}
-  <div class="notam-popup-text">${n.excerpt}</div>`;
+  <div class="notam-popup-text">${_esc(n.text)}</div>`;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -683,4 +704,95 @@ function _fitAll() {
 
   if (!allPts.length) return;
   _map.fitBounds(L.latLngBounds(allPts), { padding: [50, 50] });
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 搜尋並跳到地圖位置
+const _esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+const _drawn = hit => _notams.find(n => n.rawId === hit.id && n.text === hit.text && _layerMap[n.id]);
+
+// 沒有座標時用所屬機場的位置；起訖機場可由航路端點補上
+function _airportLL(code) {
+  if (!code) return null;
+  const ll = _APT_LL[code];
+  if (ll) return [ll[0], _wrapLon(ll[1])];
+  const b = store.briefing, rp = b?.routePoints;
+  if (!(rp?.length > 3)) return null;
+  const p = code === toICAO(b.dep || '') ? rp[0] : code === toICAO(b.dest || '') ? rp[rp.length - 1] : null;
+  return p ? [p[0], _wrapLon(p[1])] : null;
+}
+
+function _bindSearch() {
+  const input = document.getElementById('notam-q'), box = document.getElementById('notam-hits');
+  let hits = [];
+  const show = () => {
+    const q = input.value;
+    if (q.trim().length < 2) { box.hidden = true; hits = []; return; }
+    const all = searchNotams(_index, q);
+    hits = all.slice(0, 40);
+    box.innerHTML = hits.map((n, i) => {
+      const where = _drawn(n) ? '跳到位置' : _airportLL(n.code) ? '跳到機場' : '無座標，看全文';
+      return `<button type="button" class="notam-hit" data-i="${i}"><span class="notam-hit-top"><b>${_esc(n.id)}</b>${_esc(n.area)}<i>${where}</i></span><p>${_esc(snippet(n, q))}</p></button>`;
+    }).join('') + (all.length > hits.length ? `<div class="notam-hits-none">共 ${all.length} 則，請再輸入多一點</div>` : '')
+      || `<div class="notam-hits-none">${_index.length ? '找不到符合的 NOTAM' : '尚未載入 NOTAM'}</div>`;
+    box.hidden = false; box.scrollTop = 0;
+  };
+  const pick = btn => {
+    const n = hits[btn?.dataset.i];
+    if (!n) return;
+    if (_jumpTo(n)) { box.hidden = true; input.blur(); return; }
+    btn.classList.toggle('open');   // 沒有任何位置可跳：就地展開全文
+    btn.querySelector('p').textContent = btn.classList.contains('open') ? n.text : snippet(n, input.value);
+  };
+  input.addEventListener('input', show);
+  input.addEventListener('focus', show);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) pick(box.querySelector('.notam-hit'));
+    if (e.key === 'Escape') { box.hidden = true; input.blur(); }
+  });
+  box.addEventListener('click', e => pick(e.target.closest('.notam-hit')));
+  // 點到搜尋區以外就收起結果
+  document.querySelector('.notam-page').addEventListener('pointerdown', e => { if (!e.target.closest('.notam-search')) box.hidden = true; });
+}
+
+function _clearFocus() {
+  _focus?.remove();
+  _focus = null;
+  document.querySelectorAll('.notam-item.focus').forEach(el => el.classList.remove('focus'));
+}
+
+function _jumpTo(hit) {
+  if (!_map) return false;
+  const n = _drawn(hit), ll = n ? null : _airportLL(hit.code);
+  if (!n && !ll) return false;
+  _clearFocus();
+  const ring = { color: '#ffd76a', weight: 4, fill: false, interactive: false };
+
+  if (ll) {
+    _focus = L.layerGroup([L.circleMarker(ll, { ...ring, radius: 16 })]).addTo(_map);
+    _map.setView(ll, 11, { animate: false });
+    L.popup({ minWidth: 240, maxWidth: 340 }).setLatLng(ll).setContent(`<div class="notam-popup-id">${_esc(hit.id)}</div>
+      <div class="notam-popup-row" style="color:#b45309;font-weight:700">這則沒有座標，顯示 ${_esc(hit.code)} 機場位置</div>
+      <div class="notam-popup-text">${_esc(hit.text)}</div>`).openOn(_map);
+    return true;
+  }
+
+  // 被取消勾選的也要能看到；清單同步展開並標示
+  _setNotamVisible(n.id, true);
+  _collapsed.delete(n.cat);
+  _renderList(); _updateCount();
+  const item = document.querySelector(`.notam-item[data-id="${CSS.escape(n.id)}"]`), side = item?.closest('.notam-sidebar');
+  item?.classList.add('focus');
+  if (side) side.scrollTop += item.getBoundingClientRect().top - side.getBoundingClientRect().top - 60;
+
+  const layers = _layerMap[n.id].getLayers(), bounds = L.latLngBounds([]);
+  for (const l of layers) bounds.extend(l.getBounds ? l.getBounds() : l.getLatLng());
+  _map.fitBounds(bounds, { padding: [60, 60], maxZoom: 13, animate: false });
+  _focus = L.layerGroup(layers.map(l =>
+    l instanceof L.Circle ? L.circle(l.getLatLng(), { ...ring, radius: l.getRadius() })
+      : l instanceof L.Polygon ? L.polygon(l.getLatLngs(), ring)
+      : l instanceof L.Polyline ? L.polyline(l.getLatLngs(), ring)
+      : L.circleMarker(l.getLatLng(), { ...ring, radius: 14 }))).addTo(_map);
+  layers[0].openPopup();
+  return true;
 }

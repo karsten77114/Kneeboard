@@ -141,6 +141,21 @@ test('METAR 超過 10 分鐘會更新、仍新鮮則跳過、force 必抓', asyn
   assert.equal(n, 2);
 });
 
+test('來源只回 TAF 時沿用 3 小時內的 METAR，太舊就不沿用', async () => {
+  globalThis.fetch = async () => json({ metar: null, taf: 'TAF NEW' });
+  const at = Date.now() - 20 * 60000;
+  store.wxData.RCTP = { metar: 'GOOD', taf: 'TAF OLD', fetchedAt: at };
+  await api.preloadMetarForFlight(['RCTP']);
+  assert.deepEqual([store.wxData.RCTP.metar, store.wxData.RCTP.taf, store.wxData.RCTP.fetchedAt], ['GOOD', 'TAF NEW', at]);
+  store.wxData.RCTP = { metar: 'ANCIENT', taf: 'TAF OLD', fetchedAt: Date.now() - 4 * HOUR };
+  await api.preloadMetarForFlight(['RCTP']);
+  assert.equal(store.wxData.RCTP.metar, null);
+  // 兩半各自計時：METAR 剛更新過，不因 TAF 較舊而被丟掉
+  store.wxData.RCTP = { metar: 'FRESH', taf: 'TAF OLD', metarAt: at, tafAt: Date.now() - 4 * HOUR, fetchedAt: Date.now() - 4 * HOUR };
+  await api.preloadMetarForFlight(['RCTP']);
+  assert.equal(store.wxData.RCTP.metar, 'FRESH');
+});
+
 test('斷線後其餘機場不再逐一連線', async () => {
   let n = 0;
   globalThis.fetch = async () => { n++; return swOffline(); };
@@ -274,8 +289,36 @@ test('ELB 並行 token 過期只重新登入一次', async () => {
     if (path(u) === '/auth/elb') { logins++; return json({ sessionToken: 'fresh' }); }
     return JSON.parse(init.body).sessionToken === 'fresh' ? json({ data: 1 }) : json({ error: 'ELB session 已失效，請重新登入 ELB' }, 401);
   };
-  await Promise.all([1, 2, 3].map(() => api.elbQuery('x', {}, 'elb')));
+  await Promise.all([1, 2, 3].map(() => api.elbQuery('x', {})));
   assert.equal(logins, 1);
+});
+
+test('ELB token 過期後，整批載入只被拒絕一次，其餘直接用新 token', async () => {
+  const serve = elbServer();
+  let rejected = 0, logins = 0;
+  globalThis.fetch = async (u, init) => {
+    if (path(u) === '/auth/elb') { logins++; return json({ sessionToken: 'fresh' }); }
+    if (JSON.parse(init.body).sessionToken !== 'fresh') { rejected++; return json({ error: 'ELB session 已失效，請重新登入 ELB' }, 401); }
+    return serve(u, init);
+  };
+  await api.preloadElbForFlight('B-58201');
+  assert.deepEqual([rejected, logins, store.elbData._source, store.elbData.mel.length], [1, 1, 'live', 1]);
+});
+
+test('ELB 重新登入失敗時，陸續回來的 401 不會各自再登入；冷卻後可重試', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let logins = 0, n = 0;
+  globalThis.fetch = async u => {
+    if (path(u) === '/auth/elb') { logins++; return json({ error: 'ELB 登入失敗' }, 401); }
+    await new Promise(r => setTimeout(r, 4 * n++));   // 分批回傳
+    return json({ error: 'ELB session 已失效，請重新登入 ELB' }, 401);
+  };
+  const out = await Promise.allSettled(Array.from({ length: 8 }, () => api.elbQuery('x', {})));
+  assert.ok(out.every(x => x.status === 'rejected'));
+  assert.equal(logins, 1);
+  t.mock.timers.tick(16000);
+  globalThis.fetch = async u => (path(u) === '/auth/elb' ? json({ sessionToken: 'fresh' }) : json({ data: 1 }));
+  assert.equal(await api.elbQuery('x', {}), 1);
 });
 
 test('ELB：同一架飛機同時要求只載入一次', async () => {

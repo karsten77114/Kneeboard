@@ -1,5 +1,5 @@
 // TAF 時間軸：主要天氣色條、TEMPO／PROB 斜線列、本航班時段、可拖動時刻
-import { parseTaf, tafAt, tafSlices, tafWindow, catIndex, CATS, visText, windText, ceilText } from '../taf.js';
+import { parseTaf, quietText, tafAt, tafSlices, tafWindow, catIndex, CATS, visText, windText, ceilText } from '../taf.js';
 
 const HOUR = 3600000, STEP = HOUR / 2;
 const _cursor = {};                       // ICAO＋航班時刻 → 使用者拖動的時刻（重繪後保留）
@@ -7,12 +7,13 @@ const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').re
 const dz = t => { const s = new Date(t).toISOString(); return `${s.slice(8, 10)}/${s.slice(11, 16).replace(':', '')}Z`; };
 const cat = i => (i === null ? 'unkn' : CATS[i].toLowerCase());
 
-// 依角色決定要看的時段
-export function flightWindow(role, ft) {
+// 依角色決定要看的時段；航路機場用預計最接近的時刻 passAt
+export function flightWindow(role, ft, passAt = null) {
   if (!ft) return null;
   if (role === 'DEP')  return { at: ft.off, from: ft.off - HOUR, to: ft.off + HOUR, label: 'ETD', span: 'ETD ±1h' };
   if (role === 'DEST') return { at: ft.on,  from: ft.on - HOUR,  to: ft.on + HOUR,  label: 'ETA', span: 'ETA ±1h' };
   if (role === 'ALTN') return { at: ft.on,  from: ft.on,         to: ft.on + 2 * HOUR, label: 'ETA', span: 'ETA ～ +2h' };
+  if (role === 'WX' && passAt) return { at: passAt, from: passAt - HOUR, to: passAt + HOUR, label: '最接近', span: '最接近 ±1h' };
   return null;
 }
 
@@ -38,7 +39,7 @@ export function tafLineHtml(icao, raw, fetchedAt, win) {
   for (let t = Math.ceil(taf.from / (every * HOUR)) * every * HOUR; t <= taf.to; t += every * HOUR) if (+pc(t) > 2 && +pc(t) < 97) ticks.push(t);
   const summary = !win ? '' : !w
     ? `<div class="tl-sum tl-s-unkn"><b>${win.span}</b><span>TAF 效期未涵蓋</span></div>`
-    : `<div class="tl-sum tl-s-${cat(w.cat)}"><b>${win.span}</b><strong class="tl-cat tl-${cat(w.cat)}">${w.cat === null ? '—' : CATS[w.cat]}</strong><span>${w.items.length ? w.items.map(esc).join('・') : '無需特別注意的天氣'}${w.covered ? '' : '（TAF 只涵蓋部分時段）'}</span></div>`;
+    : `<div class="tl-sum tl-s-${cat(w.cat)}"><b>${win.span}</b><strong class="tl-cat tl-${cat(w.cat)}">${w.cat === null ? '—' : CATS[w.cat]}</strong><span>${w.items.length ? w.items.map(esc).join('・') : quietText(w.cat)}${w.covered ? '' : '（TAF 只涵蓋部分時段）'}</span></div>`;
   return `<div class="tl" data-key="${esc(key)}">
     ${summary}
     <div class="tl-bar">

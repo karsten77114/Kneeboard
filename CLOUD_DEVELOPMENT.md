@@ -32,7 +32,7 @@ python3 -m http.server 8000
 
 ## 安全
 
-- 後端通行碼 `APP_PASSCODE`（Worker secret，規則在 `worker/access.js`）：未設定時不啟用。啟用順序：部署 Worker → 發布前端 → 各裝置更新 → 設定 secret → 各裝置到「設定」輸入。
+- 後端通行碼 `APP_PASSCODE`（Worker secret，規則在 `worker/access.js`）：未設定時不啟用。啟用順序：部署 Worker → 發布前端 → 各裝置更新 → 設定 secret → 各裝置開啟時會自動跳出輸入卡。
 - Secrets 一律由環境注入（CI secrets、雲端環境變數），不 commit、不寫進 repo。
 - 不複製正式環境資料到雲端或 repo。
 - 本 CI 只做 check 與 test，**不部署**；發布維持既有經 Git 提交與推送的流程。
@@ -40,3 +40,7 @@ python3 -m http.server 8000
 ## Service worker 快取版本
 
 改動 `PRECACHE` 內的檔案或新增 / 移除預載檔案時，需升 `sw.js` 的 `CACHE`（例如 `kneeboard-v73`），並同步更新 `js/utils.js` 的 `APP_VERSION`。
+
+## 核准機場名單（OpSpecs Part C 6.4）
+
+公司資料，不進 repo：本機輸出在 `worker/private/`（已忽略），正式版在 KV `opspecs`，前端以通行碼向 `/api/opspecs` 取得。公司更新手冊後在 Mac 執行 `python3 scripts/build_opspecs.py`，會自動挑最新的 `OpSpec R*.pdf`、列出與前一份的差異；任何一格不確定、漏頁或欄位改變都會中止。確認差異後加 `--upload` 上傳。

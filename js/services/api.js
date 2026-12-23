@@ -168,10 +168,9 @@ async function _verifyLido() {
 }
 
 async function _verifyElb() {
-  const elbToken = storage.getELBToken();
-  if (elbToken) {
+  if (storage.getELBToken()) {
     try {
-      await elbQuery('getAircraftState', { id: 'B-58201' }, elbToken);
+      await elbQuery('getAircraftState', { id: 'B-58201' });
       store.setAuth('elb', { status: 'ok' });
     } catch (e) {
       if (/session|auth|401/i.test(e.message)) {
@@ -199,6 +198,13 @@ export async function fetchMetar(icao) {
   return res.ok ? res.data : null;
 }
 
+// 一次取多個機場的最新 METAR：{ metars:{ ICAO: 原文 }, failed:[沒問到的 ICAO] }
+export async function fetchMetars(icaos) {
+  const res = await requestJson(`${WORKER}/api/weather/metar?ids=${icaos.join(',')}`, {}, 20000);
+  if (!res.ok || !res.data?.metars) throw new Error(`METAR 查詢失敗 ${res.status}`);
+  return { metars: res.data.metars, failed: res.data.failed || [] };
+}
+
 const WX_FRESH_MS = 600000;      // 10 分鐘內抓過就不重抓
 const _wxInflight = new Set();   // 避免多個畫面同時抓同一機場
 
@@ -219,19 +225,21 @@ export async function preloadMetarForFlight(airports, { force = false } = {}) {
       if (offline) throw _offlineError();   // 已知斷線，其餘機場不再逐一等逾時
       const data = await fetchMetar(icao);
       if (!data || data.error || (!data.metar && !data.taf)) throw new Error(data?.error || `${icao} 查無資料`);
+      // 來源偶爾只回 METAR 或 TAF 其中一種：缺的那半沿用 3 小時內的舊資料，並保留舊的抓取時間以便下次再試
       const now = Date.now();
+      let { metar = null, taf = null } = data, metarAt = now, tafAt = now;
+      if (!metar || !taf) {
+        const c = hasPrev ? null : await getWx(icao).catch(() => null);
+        const old = hasPrev ? prev : c?.data && { ...c.data, fetchedAt: c.savedAt };
+        const mAt = old?.metarAt || old?.fetchedAt || 0, tAt = old?.tafAt || old?.fetchedAt || 0, ok = at => now - at < 3 * 3600000;
+        if (!metar && old?.metar && ok(mAt)) { metar = old.metar; metarAt = mAt; }
+        if (!taf && old?.taf && ok(tAt)) { taf = old.taf; tafAt = tAt; }
+      }
+      const fetchedAt = Math.min(metarAt, tafAt);
       delete store.airportWeather[icao];   // 先清衍生摘要，setWxData 觸發的重繪才會由新 METAR 解析
-      store.setWxData(icao, {
-        metar:     data.metar || null,
-        taf:       data.taf   || null,
-        fetchedAt: now,
-        loading:   false,
-        error:     null,
-        _source:   'live',
-        _fetchedAt: now,
-      });
-      // Persist for offline (background, non-blocking).
-      putWx(icao, { metar: data.metar || null, taf: data.taf || null }).catch(() => {});
+      store.setWxData(icao, { metar, taf, metarAt, tafAt, fetchedAt, loading: false, error: null, _source: 'live', _fetchedAt: fetchedAt });
+      // Persist for offline (background, non-blocking). 合併的資料不寫入，免得舊的一半被當成剛抓到
+      if (fetchedAt === now) putWx(icao, { metar, taf }).catch(() => {});
     } catch (e) {
       if (e.offline) offline = true;
       if (hasPrev) {
@@ -302,6 +310,13 @@ export async function fetchGate(fno, date = '') {
   return res.data;
 }
 
+// 自己班表上航班的 CIC；抓取服務可能要約 1 分鐘才醒來
+export async function fetchCic(fno, date) {
+  const { ok, data } = await requestJson(`${WORKER}/api/cic?flight=${encodeURIComponent(fno)}&date=${encodeURIComponent(date)}`, {}, 150000);
+  if (!ok || !data) throw new Error('CIC 查詢失敗');
+  return data;
+}
+
 // ── ELB ──────────────────────────────────────────────────────────
 
 // 自動登入（帳密由 Worker secrets 提供）
@@ -316,6 +331,9 @@ export async function elbLogin() {
 }
 
 let _elbLoginInflight = null;   // 與 LIDO 相同：同時多處呼叫共用一次登入
+// 登入被拒後短暫沿用同一個錯誤：整批查詢的 401 會陸續回來，不可每筆都再登入一次（可能鎖住帳號）
+const ELB_LOGIN_COOLDOWN = 15000;
+let _elbLoginFailure = null;    // { at, error }
 
 // 確保 ELB session 有效；無 token 時自動重新登入
 async function _ensureElb() {
@@ -326,14 +344,18 @@ async function _ensureElb() {
   if (token) return token;
 
   if (_elbLoginInflight) return _elbLoginInflight;
+  if (_elbLoginFailure && Date.now() - _elbLoginFailure.at < ELB_LOGIN_COOLDOWN) throw _elbLoginFailure.error;
   _elbLoginInflight = (async () => {
     store.setAuth('elb', { status: 'connecting' });
     try {
       const newToken = await elbLogin();
+      _elbLoginFailure = null;
       storage.saveELBToken(newToken);
       store.setAuth('elb', { token: newToken, status: 'ok' });
       return newToken;
     } catch (e) {
+      // 斷線或缺通行碼時沒有真的向 ELB 登入，恢復後要能立刻重試
+      _elbLoginFailure = e.offline || e.passcode ? null : { at: Date.now(), error: e };
       store.setAuth('elb', { status: _authFailStatus(e) });
       throw e;
     } finally {
@@ -368,8 +390,10 @@ function _daysUntil(at, now = Date.now()) {
   return Number.isFinite(at) ? Math.floor(at / 86400000) - Math.floor(now / 86400000) : null;
 }
 
-// 向 Worker 代理一次 ELB WebSocket 查詢，session 過期時自動重新登入
-export async function elbQuery(funcName, content, token) {
+// 向 Worker 代理一次 ELB WebSocket 查詢，session 過期時自動重新登入。
+// 每次查詢都取當下的 token：一次載入約 70 筆，若沿用開頭那一個，過期後每筆都會先被拒絕再重送
+export async function elbQuery(funcName, content) {
+  const token = await _ensureElb();
   const _query = async (t) => {
     const { ok, data } = await requestJson(`${WORKER}/api/elb/query`, {
       method: 'POST',
@@ -398,12 +422,12 @@ export async function elbQuery(funcName, content, token) {
 
 // ── ELB High-level helpers ────────────────────────────────────────
 
-export async function getMELFull(id, token) {
-  const ml = await elbQuery('getMaintLog', { id }, token).catch(() => null);
+export async function getMELFull(id) {
+  const ml = await elbQuery('getMaintLog', { id }).catch(() => null);
   if (!ml) return null;
   const maId = ml.latestDeferringMaintActionId;
   if (maId) {
-    const ma = await elbQuery('getMaintAction', { id: maId }, token).catch(() => null);
+    const ma = await elbQuery('getMaintAction', { id: maId }).catch(() => null);
     if (!ma) ml._incomplete = true;   // 有故障但分類 / 到期日讀不到
     const d  = ma?.maintActionDeferral;
     if (d) {
@@ -430,8 +454,8 @@ export async function getMELFull(id, token) {
   return ml;
 }
 
-export async function getNTCFull(id, token) {
-  const ntc = await elbQuery('getNoteToCrew', { id }, token).catch(() => null);
+export async function getNTCFull(id) {
+  const ntc = await elbQuery('getNoteToCrew', { id }).catch(() => null);
   return ntc && _fillNtc(ntc, id);
 }
 
@@ -446,10 +470,10 @@ function _fillNtc(ntc, id) {
   return ntc;
 }
 
-export async function getFlightDetails(flight, token) {
+export async function getFlightDetails(flight) {
   const ids = flight.maintLogIds || [];
   if (!ids.length) return { autoland: false, defects: [], routine: 0, missing: 0 };
-  const logs = await Promise.all(ids.map(id => elbQuery('getMaintLog', { id }, token).catch(() => null)));
+  const logs = await Promise.all(ids.map(id => elbQuery('getMaintLog', { id }).catch(() => null)));
   const autoland = logs.some(ml => ml?.faultDescription === 'AUTOLAND SATISFACTORY');
   const real = logs.filter(ml => ml && !_ELB_SKIP.has(ml.faultDescription));
   // ML 也包含維修人員發現的故障；只有排定工作（REQUEST PERFORM …）收成件數
@@ -458,7 +482,7 @@ export async function getFlightDetails(flight, token) {
   const defects = await Promise.all(defectLogs.map(async ml => {
     const maId = ml.latestMaintActionId;
     if (maId) {
-      const ma = await elbQuery('getMaintAction', { id: maId }, token).catch(() => null);
+      const ma = await elbQuery('getMaintAction', { id: maId }).catch(() => null);
       if (ma) ml._actionDesc = ma.maintActionDescription?.trim() || '';
       else ml._actionMissing = true;
     }
@@ -490,8 +514,7 @@ async function _loadElb(reg) {
   commit({ reg, loading: true, mel: [], ntc: [], flights: [] });
 
   try {
-    const token = await _ensureElb();
-    const raw   = await elbQuery('getAircraftState', { id: reg }, token);
+    const raw   = await elbQuery('getAircraftState', { id: reg });
     const state = (raw && typeof raw === 'object')
       ? (raw.aircraftIdentifier ? raw : raw.data ?? raw.aircraft ?? raw)
       : null;
@@ -506,16 +529,16 @@ async function _loadElb(reg) {
     const activeIds = Array.isArray(state.activeFlights) ? state.activeFlights : [];
 
     const [melResults, openResults, ntcResults, flightResults, activeResults] = await Promise.all([
-      Promise.all(maintIds.map(id => getMELFull(id, token))),
-      Promise.all(openIds.map(id => getMELFull(id, token))),
-      Promise.all(ntcIds.map(id => getNTCFull(id, token))),
-      Promise.all(flightIds.map(id => elbQuery('getFlightLog', { id }, token).catch(() => null))),
-      Promise.all(activeIds.map(id => elbQuery('getFlightLog', { id }, token).catch(() => null))),
+      Promise.all(maintIds.map(id => getMELFull(id))),
+      Promise.all(openIds.map(id => getMELFull(id))),
+      Promise.all(ntcIds.map(id => getNTCFull(id))),
+      Promise.all(flightIds.map(id => elbQuery('getFlightLog', { id }).catch(() => null))),
+      Promise.all(activeIds.map(id => elbQuery('getFlightLog', { id }).catch(() => null))),
     ]);
 
     // closedFlights 已由新到舊；沒有起飛時間的航段保留在原位，不可排到最後
     const sortedFlights = flightResults.filter(Boolean);
-    const details = await Promise.all(sortedFlights.map(f => getFlightDetails(f, token)));
+    const details = await Promise.all(sortedFlights.map(f => getFlightDetails(f)));
     sortedFlights.forEach((f, i) => { f._autoland = details[i].autoland; f._defects = details[i].defects; f._routine = details[i].routine; f._missing = details[i].missing; });
 
     const mel = melResults.filter(Boolean);
