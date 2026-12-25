@@ -23,6 +23,8 @@ let activeTabId    = 'home';
 let activeView     = null;
 let _clockTimer    = null;
 let _sbSearching   = false;
+let _sbSilent      = false;   // 目前是開啟時的自動載入，使用者自己查詢時可以取代它
+let _sbSeq         = 0;
 let _sbDate        = todayStr().replace(/-/g, '');  // 恆為無破折號 YYYYMMDD
 let _isOffline     = !navigator.onLine;
 let _sbOpen        = false;   // 查詢面板；沒有航班時一律展開
@@ -112,12 +114,16 @@ function _initServiceWorker() {
   let reloaded = false;
   let registration = null;
   let checking = false;
+  let lastTyped = 0;
+  for (const k of ['focusin', 'input']) document.addEventListener(k, () => { lastTyped = Date.now(); });
 
   sw.addEventListener('controllerchange', () => {
     if (!hadController || reloaded) return;
     reloaded = true;
     showToast('應用程式已更新至最新版本');
-    setTimeout(() => window.location.reload(), 800);
+    // 正在輸入或查詢時先不重新整理，免得打斷；停止輸入 20 秒就照常更新
+    const go = () => ((Date.now() - lastTyped < 20000 && document.activeElement?.matches('input:not([type=range]):not([type=checkbox]), textarea')) || _sbSearching ? setTimeout(go, 1000) : window.location.reload());
+    setTimeout(go, 800);
   });
 
   const checkUpdate = async () => {
@@ -469,61 +475,43 @@ function _switchTab(id) {
 
 // ── Search Bar ────────────────────────────────────────────────────
 
+// 只建立一次，之後就地更新：重建會換掉正在輸入的欄位，手機鍵盤就會收起
 function _renderSearchBar() {
   const f = store.flight;
+  if (!searchbarEl.querySelector('#sb-flt-input')) _buildSearchBar(f);
+  const $ = id => searchbarEl.querySelector(id);
 
-  const prevFlight = searchbarEl.querySelector('#sb-flt-input')?.value || '';
-
-  if (f) {
-    // Flight loaded — topbar already shows flight info, just show search form
-    searchbarEl.innerHTML = `
-      <div class="sb-search-form">
-        <input class="sb-input" id="sb-flt-input" placeholder="班號" inputmode="numeric" aria-label="班號" maxlength="4"
-               style="width:72px;font-size:13px">
-        <button class="sb-nav-btn" id="sb-prev" aria-label="前一天">‹</button>
-        <input type="date" id="sb-date-input" class="sb-date-input"
-               value="${_sbDate.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')}">
-        <button class="sb-nav-btn" id="sb-next" aria-label="後一天">›</button>
-        <button class="btn btn-ghost btn-sm" id="sb-btn"
-                style="height:44px;padding:0 12px;font-size:13px;white-space:nowrap">查詢</button>
-      </div>`;
-  } else {
-    // No flight — show prominent search with date picker
-    searchbarEl.innerHTML = `
-      <div class="sb-search-form">
-        <input class="sb-input" id="sb-flt-input" placeholder="800" inputmode="numeric" aria-label="班號" maxlength="4">
-        <button class="sb-nav-btn" id="sb-prev" aria-label="前一天">‹</button>
-        <input type="date" id="sb-date-input" class="sb-date-input"
-               value="${_sbDate.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')}">
-        <button class="sb-nav-btn" id="sb-next" aria-label="後一天">›</button>
-        <button class="btn btn-primary btn-sm" id="sb-btn"
-                style="height:44px;padding:0 16px;font-size:13px;font-weight:700;white-space:nowrap">
-          ${_sbSearching ? '查詢中…' : '查詢'}
-        </button>
-        ${_sbSearching ? '<div class="spinner" style="width:16px;height:16px;border-width:2px;flex-shrink:0"></div>' : ''}
-      </div>`;
-  }
-
-  const input     = searchbarEl.querySelector('#sb-flt-input');
-  const btn       = searchbarEl.querySelector('#sb-btn');
-  const dateInput = searchbarEl.querySelector('#sb-date-input');
-  const prevBtn   = searchbarEl.querySelector('#sb-prev');
-  const nextBtn   = searchbarEl.querySelector('#sb-next');
-
-  // Restore flight number (prefer what user was typing, then saved last)
-  const last = storage.getLastSearch();
-  if (input) input.value = prevFlight || (!f && last.flight ? last.flight : '');
-
-  btn?.addEventListener('click', () => _doSbSearch());
-  input?.addEventListener('keydown', e => { if (e.key === 'Enter') _doSbSearch(); });
-
-  dateInput?.addEventListener('change', () => {
-    _sbDate = dateInput.value.replace(/-/g, '');
-  });
-
-  prevBtn?.addEventListener('click', () => _shiftSbDate(-1));
-  nextBtn?.addEventListener('click', () => _shiftSbDate(1));
+  const input = $('#sb-flt-input'), btn = $('#sb-btn'), date = $('#sb-date-input');
+  input.placeholder = f ? '班號' : '800';
+  input.style.cssText = f ? 'width:72px;font-size:13px' : '';
+  btn.className = `btn ${f ? 'btn-ghost' : 'btn-primary'} btn-sm`;
+  btn.style.padding = f ? '0 12px' : '0 16px';
+  btn.style.fontWeight = f ? '' : '700';
+  btn.textContent = _sbSearching ? '查詢中…' : '查詢';
+  $('.spinner').hidden = !_sbSearching;
+  const day = _sbDate.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3');
+  if (date.value !== day) date.value = day;
 }
+
+function _buildSearchBar(f) {
+  searchbarEl.innerHTML = `
+    <div class="sb-search-form">
+      <input class="sb-input" id="sb-flt-input" inputmode="numeric" aria-label="班號" maxlength="4">
+      <button class="sb-nav-btn" id="sb-prev" aria-label="前一天">‹</button>
+      <input type="date" id="sb-date-input" class="sb-date-input" aria-label="日期">
+      <button class="sb-nav-btn" id="sb-next" aria-label="後一天">›</button>
+      <button id="sb-btn" style="height:44px;font-size:13px;white-space:nowrap"></button>
+      <div class="spinner" style="width:16px;height:16px;border-width:2px;flex-shrink:0" hidden></div>
+    </div>`;
+  const input = searchbarEl.querySelector('#sb-flt-input'), date = searchbarEl.querySelector('#sb-date-input');
+  if (!f) input.value = storage.getLastSearch().flight || '';
+  searchbarEl.querySelector('#sb-btn').addEventListener('click', () => _doSbSearch());
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') _doSbSearch(); });
+  date.addEventListener('change', () => { _sbDate = date.value.replace(/-/g, ''); });
+  searchbarEl.querySelector('#sb-prev').addEventListener('click', () => _shiftSbDate(-1));
+  searchbarEl.querySelector('#sb-next').addEventListener('click', () => _shiftSbDate(1));
+}
+const _typingSearch = () => searchbarEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
 
 // 搜尋列日期位移（±N 天）。全程 UTC 方法，避免時區混用；輸入非 8 位純數字時
 // 防呆重置為今日（_sbDate 恆為無破折號 YYYYMMDD 的不變式在此保底）。
@@ -537,7 +525,7 @@ function _shiftSbDate(delta) {
 }
 
 async function _doSbSearch({ switchTab = true, silent = false } = {}) {
-  if (_sbSearching) return;
+  if (_sbSearching && !(_sbSilent && !silent)) return;
   const input  = searchbarEl.querySelector('#sb-flt-input');
   // LIDO 班號至少三碼：JX2 要以 002 查詢，否則會查無班表
   const flight = (input?.value || '').trim().replace(/^JX/i, '').replace(/^\d{1,2}$/, n => n.padStart(3, '0'));
@@ -547,7 +535,9 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
   }
 
   const date = _sbDate;
+  const seq = ++_sbSeq;
   _sbSearching = true;
+  _sbSilent = silent;
   _renderSearchBar();
 
   try {
@@ -555,6 +545,7 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
     const ready = await ensureLido();
     // 登入不了（多半是沒網路）仍可開啟查過的航班
     const data = ready ? await fetchBriefing(flight, date, '', '') : await getCachedBriefing(flight, date);
+    if (seq !== _sbSeq) return;   // 使用者已改查別班
     if (!data) {
       if (!silent) {
         showToast('⚠ LIDO 連線失敗，且沒有此航班的離線資料，請稍後再查詢');
@@ -562,6 +553,7 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
       }
       return;
     }
+    if (silent && _typingSearch()) _sbOpen = true;   // 正在輸入，自動載入完成後查詢列不收起
     store.setBriefing(data);
     store.setFlight({
       legId:        data.legId,
@@ -580,7 +572,7 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
     if (data._source === 'cache') showToast(`無法連線，JX${flight} 顯示離線資料`);
     else showToast(silent ? `今日 JX${flight} 已自動載入` : `JX${flight} 已載入`);
     // 查詢成功自動進 Flight Crew（僅在 switchTab 時；silent auto-load 停在 Home）
-    if (_sbOpen) _setSearchOpen(false);
+    if (_sbOpen && !silent) _setSearchOpen(false);
     if (switchTab) _switchTab('flightcrew');
 
     // Background preloads
@@ -588,6 +580,7 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
     if (reg) preloadElbForFlight(reg).catch(() => {});
     _refreshWx();
   } catch (e) {
+    if (seq !== _sbSeq) return;
     if (e.message === 'session_expired') {
       // fetchBriefing 已自動重新登入並重試過一次，仍失敗
       if (!silent) {
@@ -598,8 +591,10 @@ async function _doSbSearch({ switchTab = true, silent = false } = {}) {
       showToast(e.message, true);
     }
   } finally {
-    _sbSearching = false;
-    _renderSearchBar();
+    if (seq === _sbSeq) {
+      _sbSearching = _sbSilent = false;
+      _renderSearchBar();
+    }
   }
 }
 

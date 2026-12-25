@@ -1,7 +1,7 @@
 // Shared utility functions
 
 // 應用程式版本號（升版時同步更新 sw.js 的 CACHE）
-export const APP_VERSION = 'v83';
+export const APP_VERSION = 'v84';
 
 // IATA → ICAO mapping (covers Star Lux network + common alternates)
 const _IATA2ICAO = {
@@ -147,6 +147,32 @@ export function formatDateDisplay(yyyymmdd) {
   const months = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
   const y = yyyymmdd.slice(0,4), m = parseInt(yyyymmdd.slice(4,6))-1, d = yyyymmdd.slice(6,8);
   return `${d}${months[m]}${y}`;
+}
+
+// 資料更新時重畫 container；指定的欄位正在輸入時先不重畫（換掉欄位會讓手機鍵盤收起），離開後再補。
+// 手指按著、或剛離開欄位的 300 ms 內也先不重畫，讓旁邊的「查詢」按鈕先收到點擊。回傳取消函式
+export function liveRender(store, container, render, inputId) {
+  let pending = false, timer = 0, down = false;
+  const run = () => {
+    if (down || timer || document.activeElement?.id === inputId) { pending = true; return; }
+    pending = false;
+    render(container);
+  };
+  const settle = () => { clearTimeout(timer); timer = setTimeout(() => { timer = 0; if (pending) run(); }, 300); };
+  const onDown = () => { down = true; };
+  const onUp = () => { if (down) { down = false; settle(); } };
+  const off = store.subscribe(run);
+  container.addEventListener('focusout', settle);
+  container.addEventListener('pointerdown', onDown);
+  document.addEventListener('pointerup', onUp);
+  document.addEventListener('pointercancel', onUp);
+  return () => {
+    off(); clearTimeout(timer);
+    container.removeEventListener('focusout', settle);
+    container.removeEventListener('pointerdown', onDown);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('pointercancel', onUp);
+  };
 }
 
 export function showToast(msg, isError = false) {

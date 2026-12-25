@@ -2,7 +2,7 @@
 import store from '../store.js';
 import storage from '../services/storage.js';
 import { fetchAtis, fetchMetars, preloadMetarForFlight, requestJson } from '../services/api.js';
-import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel, atisAge, mainAltn, altnList, hhmm } from '../utils.js';
+import { showToast, toICAO, toIATA, localDepDate, metarObsTime, ageLabel, atisAge, mainAltn, altnList, hhmm, liveRender } from '../utils.js';
 
 import { WORKER, workerFetch } from '../services/access.js';
 import { decodeMetar, metarCat, watchItems, visText, windText, ceilText } from '../taf.js';
@@ -266,7 +266,7 @@ function _applyStyles() {
 export function mount(container) {
   _applyStyles();
   _render(container);
-  container._unsub = store.subscribe(() => _render(container));
+  container._unsub = liveRender(store, container, _render, 'metar-icao');
   // 補抓缺少的，並更新超過 10 分鐘的（preload 內部會跳過仍新鮮的）
   preloadMetarForFlight(_airports().map(a => a.icao)).catch(() => {});
 }
@@ -449,6 +449,7 @@ const _escHtml = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 const CAT_COLOR = { VFR: '#4ade80', MVFR: '#60a5fa', IFR: '#f87171', LIFR: '#e879f9' };
 const STALE_MIN = 90;
+let _findText = '';                       // 查詢欄位輸入到一半的內容
 let _finding = false;                     // 是否展開手動查詢
 let _fleetWx = { at: 0, got: 0, metars: {} };     // 核准機場的 METAR（只供地圖）
 let _fleetBusy = false;
@@ -481,7 +482,7 @@ function _renderMetar(panel) {
 
   // 手動查詢的機場不一定在清單內
   const activeRole = apts.find(a => a.icao === _metarActiveIcao)?.role || '';
-  const typed = panel.querySelector('#metar-icao')?.value || '', focused = document.activeElement?.id === 'metar-icao';
+  const focused = document.activeElement?.id === 'metar-icao';
 
   const btn = ({ icao, role }) => {
     const c = store.wxData[icao], { cat, stale } = _catNow(c?.metar, c?.fetchedAt);
@@ -519,9 +520,10 @@ function _renderMetar(panel) {
 
   const input = panel.querySelector('#metar-icao');
   if (!input) return;
-  input.value = typed;
+  input.value = _findText;
+  input.oninput = () => { _findText = input.value; };
   if (focused) input.focus();
-  const go = () => { const icao = toICAO(input.value.trim().toUpperCase()); if (/^[A-Z]{4}$/.test(icao)) { _finding = false; _pickAirport(icao); } else showToast('請輸入 ICAO 或 IATA 代碼', true); };
+  const go = () => { const icao = toICAO(input.value.trim().toUpperCase()); if (/^[A-Z]{4}$/.test(icao)) { _finding = false; _findText = ''; input.blur(); _pickAirport(icao); } else showToast('請輸入 ICAO 或 IATA 代碼', true); };
   panel.querySelector('#btn-metar-go').onclick = go;
   input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
 }

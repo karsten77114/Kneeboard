@@ -1,11 +1,11 @@
 import store from '../store.js';
-import { elbWarningHtml, normalizeReg } from '../utils.js';
+import { elbWarningHtml, liveRender, normalizeReg } from '../utils.js';
 import { esc, defectText, defectBadge, defectListHtml, expireChip, phaseText } from '../elb-format.js';
 import { preloadElbForFlight } from '../services/api.js';
 
 export function mount(container) {
   _render(container);
-  container._unsub = store.subscribe(() => _render(container));
+  container._unsub = liveRender(store, container, _render, 'elb-reg');
 }
 
 export function unmount(container) {
@@ -99,12 +99,12 @@ function _render(container) {
   }
 
   document.getElementById('btn-elb-query')?.addEventListener('click', () => {
-    const r = normalizeReg(document.getElementById('elb-reg')?.value);
-    if (r) _query(r);
+    const input = document.getElementById('elb-reg'), r = normalizeReg(input?.value);
+    if (r) { input.blur(); _query(r); }   // 離開欄位，結果才會重畫出來
   });
 
   document.getElementById('elb-reg')?.addEventListener('keydown', e => {
-    if (e.key === 'Enter') _query(normalizeReg(e.target.value));
+    if (e.key === 'Enter') { const r = normalizeReg(e.target.value); e.target.blur(); _query(r); }
   });
 }
 
