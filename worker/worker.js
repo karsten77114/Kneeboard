@@ -1,5 +1,6 @@
 import airports from './airports.js';
 import { globalGate } from './flight-budget.js';
+import { trackCacheTtl } from './track-cache.js';
 export { FlightBudget } from './flight-budget.js';
 import { AccountVault, resolveSavedCredentials, handleAccounts } from './accounts.js';
 import { checkAccess } from './access.js';
@@ -3463,9 +3464,12 @@ async function handleRequest(request, env) {
           },
         });
 
-        // Cache for 7 days (completed flights don't change)
+        // 已落地且離到達超過 30 分鐘才快取 7 天；還在飛或剛落地只留 10 分鐘，
+        // 否則太早查到的半段航跡會被鎖住一週
         if (env.NOTICES_KV && track.length > 0) {
-          await env.NOTICES_KV.put(cacheKey, result, { expirationTtl: 7 * 86400 });
+          await env.NOTICES_KV.put(cacheKey, result, {
+            expirationTtl: trackCacheTtl(flight.time?.real?.arrival, Date.now() / 1000),
+          });
         }
 
         return new Response(result, { headers: { ...headers, 'Content-Type': 'application/json' } });
