@@ -41,8 +41,12 @@ def read_source(path):
 
 def find_secrets_token(start=None):
     """Read the one authorized shared upload token, without searching other secrets."""
-    repo = Path(__file__).resolve().parents[1]
-    shared = repo.parents[2] / "000_Agent" / ".secrets" / "secrets.env"
+    root = Path(
+        start
+        or os.environ.get("KARSTEN_AGENT_ROOT")
+        or Path.home() / "Library/Mobile Documents/com~apple~CloudDocs/Karsten-Agent"
+    )
+    shared = root / "000_Agent" / ".secrets" / "secrets.env"
     if not shared.is_file():
         return None
     try:

@@ -174,6 +174,14 @@ class ImportNoticeTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(api.posts, [])
 
+    def test_token_lookup_uses_shared_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(import_notice.find_secrets_token(root))
+            folder = Path(root) / "000_Agent" / ".secrets"
+            folder.mkdir(parents=True)
+            (folder / "secrets.env").write_text(f'OTHER=x\nexport {import_notice.TOKEN_KEY}="{TOKEN}"\n')
+            self.assertEqual(import_notice.find_secrets_token(root), TOKEN)
+
 
 if __name__ == "__main__":
     unittest.main()
