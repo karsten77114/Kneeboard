@@ -84,7 +84,7 @@ async function _autoFillGate() {
   try {
     // 登機門以起飛地「當地」日期查詢（d.date 是 UTC）
     const dateApi = localDepDate(d);
-    const gateData = await fetchGate(fno, dateApi);
+    const gateData = await fetchGate(fno, dateApi, false, d);
     if (gateData.error) return;
 
     const crewKey = `crew_${fno}_${d.date || ''}`;

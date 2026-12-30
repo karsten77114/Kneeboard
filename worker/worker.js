@@ -1,3 +1,6 @@
+import airports from './airports.js';
+import { globalGate } from './flight-budget.js';
+export { FlightBudget } from './flight-budget.js';
 import { AccountVault, resolveSavedCredentials, handleAccounts } from './accounts.js';
 import { checkAccess } from './access.js';
 import { altnRoutes } from './altn.js';
@@ -540,28 +543,6 @@ async function _tdxFIDS(token, airportIATA, direction, parsed, dateStr) {
 }
 
 // ── AeroDataBox Helpers ────────────────────────────────────────────
-// 全球機場來源（非台灣）via RapidAPI，免費 50 次/月
-
-async function _adbxFlight(apiKey, fno, dateLocal) {
-  // dateLocal: 'YYYY-MM-DD'（當地出發日期）；不傳則查最近一班
-  const path = dateLocal ? `${fno}/${dateLocal}` : fno;
-  const url  = `https://aerodatabox.p.rapidapi.com/flights/number/${path}`;
-  const resp = await fetch(url, {
-    headers: {
-      'x-rapidapi-key':  apiKey,
-      'x-rapidapi-host': 'aerodatabox.p.rapidapi.com',
-    },
-  });
-  if (resp.status === 404) return null;          // 查無此班
-  if (resp.status === 429) throw new Error('AeroDataBox 免費額度已用盡（50次/月），請明日再試');
-  if (!resp.ok) throw new Error(`AeroDataBox error ${resp.status}`);
-  const data = await resp.json();
-  if (!Array.isArray(data) || !data.length) return null;
-
-  // 優先選 IsOperator（實際執飛），過濾 codeshare 掛名班次
-  return data.find(f => f.codeshareStatus === 'IsOperator') || data[0];
-}
-
 // 把 AeroDataBox 回傳正規化成跟 TDX 同樣結構
 function _normalizeAdbx(flight, requestedAirport) {
   if (!flight) return { departure: null, arrival: null };
@@ -1887,6 +1868,61 @@ function _parseRosterData({ rosterAllocs, activities, staffInfo, crewByActivity 
   return pairings;
 }
 
+function validDay(value) {
+  return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0,10) === value;
+}
+
+const activeAircraft = new Map();
+async function aircraftLookup(env, fno, day) {
+  const key = 'registration:v1:' + fno + ':' + day;
+  const cached = await env.NOTICES_KV?.get(key, 'json');
+  if (cached) return cached;
+  if (activeAircraft.has(key)) return activeAircraft.get(key);
+  const pending = (async () => {
+    const {username,password} = await resolveSavedCredentials(env, 'lido');
+    const {lidoLas,serverid,dwrSessionId} = await getLidoSession();
+    const session = await dwrLogin(username,password,lidoLas,serverid,dwrSessionId);
+    const matches = await fetchFlightList(fno.slice(2),day.replaceAll('-',''),session);
+    let result = {aircraft:null};
+    if (matches?.length === 1) {
+      const id = matches[0].legId;
+      const pkg = await fetchBriefingData(id,buildLidoHeaders(session,'GetBriefing'));
+      const parsed = parseBriefingJson(pkg);
+      if (parsed && Number(parsed.flightNumber) === Number(fno.slice(2))) {
+        let reg = parsed.aircraft?.registration;
+        if (!reg && parsed.fileIds.OFP) {
+          const text = await fetchDocument(id, parsed.fileIds.OFP, buildLidoHeaders(session,'GetDocOFP'), true);
+          reg = parseOFP(text).reg;
+        }
+        result = aircraftSummary(reg, parsed.aircraft?.aircraftICAOType);
+      }
+    }
+    await env.NOTICES_KV?.put(key, JSON.stringify(result), {expirationTtl: result.aircraft ? 900 : 180}).catch(()=>{});
+    return result;
+  })().finally(()=>activeAircraft.delete(key));
+  activeAircraft.set(key,pending);
+  return pending;
+}
+function aircraftSummary(reg, type) {
+  const aircraft = String(reg || '').toUpperCase().trim().replace(/^B(\d{5})$/, 'B-$1');
+  return /^B-\d{5}$/.test(aircraft)
+    ? {aircraft, acType: /^[A-Z0-9]{3,5}$/.test(type || '') ? type : null, source:'LIDO/OFP'}
+    : {aircraft:null};
+}
+async function logbookOwner(request) {
+  const authorization = request.headers.get('Authorization') || '';
+  if (!/^Bearer [\w.-]{20,4096}$/.test(authorization)) return false;
+  try {
+    const response = await fetch('https://roster-calendar.karsten77114.workers.dev/credentials', {
+      headers: { Authorization: authorization }, redirect:'error', signal:AbortSignal.timeout(5000),
+    });
+    if (response.status !== 200 || !response.headers.get('content-type')?.includes('application/json')) return false;
+    const status = await response.json();
+    return typeof status?.configured === 'boolean';
+  } catch { return false; }
+}
+
 // 主 Handler
 async function handleRequest(request, env) {
   const url = new URL(request.url);
@@ -1901,7 +1937,21 @@ async function handleRequest(request, env) {
 
   try {
     const denied = await checkAccess(request, env, headers);
+    if (url.pathname === '/api/aircraft') {
+      const owner = (!denied && !!env.APP_PASSCODE?.trim()) || await logbookOwner(request);
+      if (!owner) return Response.json({error:'unauthorized'}, {status:401,headers});
+      const fno = (url.searchParams.get('fno') || '').toUpperCase().replace(/^JX0+(?=\d)/,'JX');
+      const day = url.searchParams.get('date');
+      const reply = (body,status=200) => Response.json(body,{status,headers:{...headers,'Cache-Control':'private, no-store'}});
+      if (request.method !== 'GET' || !/^JX\d{1,4}$/.test(fno) || !validDay(day)) return reply({aircraft:null},400);
+      if (Math.abs(Date.now()-Date.parse(day)) > 32*86400000) return reply({aircraft:null});
+      try { return reply(await aircraftLookup(env,fno,day)); }
+      catch { return reply({aircraft:null,error:'unavailable'},503); }
+    }
     if (denied) return denied;
+    if (url.pathname === '/api/global-gate' && !env.APP_PASSCODE?.trim()) {
+      return Response.json({error:'unavailable'}, {status:503,headers});
+    }
 
     if (url.pathname.startsWith('/api/accounts/')) {
       return handleAccounts(request, env, headers, async (service, username, password) => {
@@ -2139,6 +2189,13 @@ async function handleRequest(request, env) {
         }
       };
 
+      // Only the aircraft projection is reused; never cache the briefing or login here.
+      const summary = aircraftSummary(parsed.aircraft?.registration || ofpExtra.reg, parsed.aircraft?.aircraftICAOType);
+      const scheduled = briefingData?.briefingPackages?.[0]?.leg?.[0]?.scheduledDepartureTime;
+      if (summary.aircraft && Number.isFinite(scheduled) && /^\d{1,4}$/.test(String(parsed.flightNumber))) {
+        const key = 'registration:v1:JX' + Number(parsed.flightNumber) + ':' + new Date(scheduled).toISOString().slice(0,10);
+        await env.NOTICES_KV?.put(key, JSON.stringify(summary), {expirationTtl:900}).catch(()=>{});
+      }
       return new Response(JSON.stringify(result), {
         headers: { ...headers, 'Content-Type': 'application/json' }
       });
@@ -2629,51 +2686,52 @@ async function handleRequest(request, env) {
       }
     }
 
-    // ── GET /api/gate?fno=JX725&date=2026-05-19 ─────────────────────
-    // 不需要 airport 參數：自動查出航班起訖，TW 機場用 TDX，其他用 AeroDataBox
-    // date = 起飛地本地出發日期（昨天/今天/明天），預設今天台灣時間
-    if (url.pathname === '/api/gate' && request.method === 'GET') {
-      const fno = (url.searchParams.get('fno') || '').trim().toUpperCase();
-      if (!fno || !/^[A-Z]{2,3}\d{1,4}$/.test(fno)) {
-        return new Response(JSON.stringify({ error: 'invalid_fno', message: '格式如 JX725' }), {
-          status: 400, headers: { ...headers, 'Content-Type': 'application/json' },
-        });
-      }
-
-      const dateParam  = url.searchParams.get('date');
-      const todayTW    = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
-      const flightDate = dateParam || todayTW;
-      const parsed     = _parseFno(fno);
-      const TDX_TW     = ['TPE','KHH','RMQ','TSA','MZG','KNH','TNN','HUN','TTT','GNI','MFK','LZN','WOT','CMJ'];
-
+    if (url.pathname === '/api/gate-budget' && request.method === 'GET') {
+      return Response.json(await globalGate(env, '/usage'), { headers: { ...headers, 'Cache-Control': 'no-store' } });
+    }
+    if (['/api/gate','/api/global-gate'].includes(url.pathname) && request.method === 'GET') {
+      const fno = (url.searchParams.get('fno') || '').trim().toUpperCase().replace(/^([A-Z]{2,3})0+(?=\d)/, '$1');
+      const flightDate = url.searchParams.get('date') || new Date(Date.now() + 28800000).toISOString().slice(0,10);
+      const parsed = _parseFno(fno);
+      if (!parsed || !validDay(flightDate)) return Response.json({error:'invalid_flight'}, {status:400,headers});
+      const station = key => {
+        const v = url.searchParams.get(key) || '';
+        return /^[A-Z]{3}$/.test(v) ? v : '';
+      };
       try {
-        // Step 1：先用 AeroDataBox 取得完整航班（起訖機場 + 目的地 gate）
-        const adbxRaw    = await _adbxFlight(env.RAPIDAPI_KEY, fno, flightDate);
-        if (!adbxRaw) {
-          return new Response(JSON.stringify({ error: 'not_found', fno, flightDate }), {
-            headers: { ...headers, 'Content-Type': 'application/json' },
-          });
+        let adbx = {}, warning = null, cachedAt;
+        let depIata = station('dep'), arrIata = station('dest');
+        const arrivalDate = url.searchParams.get('arrivalDate') || flightDate;
+        if (!validDay(arrivalDate)) return Response.json({error:'invalid_date'}, {status:400,headers});
+        const tw = new Set(['TPE','RMQ','KHH','TSA','MZG','KNH','TNN','HUN','TTT','GNI','MFK','LZN','WOT','CMJ']);
+        const tdx = async (station, dir, day) => {
+          if (!validDay(day)) return null;
+          if (!tw.has(station)) return null;
+          try {
+            const key = 'tdx2:' + [fno,station,dir,day].join(':');
+            const hit = await env.NOTICES_KV?.get(key,'json');
+            if (hit) return hit.row;
+            const rows = await _tdxFIDS(await _tdxGetToken(env), station, dir, parsed, day);
+            const row = rows.length === 1 ? rows[0] : null;
+            await env.NOTICES_KV?.put(key, JSON.stringify({row}), {expirationTtl:90}).catch(()=>{});
+            return row;
+          } catch { warning = 'tdx_unavailable'; return null; }
+        };
+        let [tdxDepData,tdxArrData] = await Promise.all([tdx(depIata,'Departure',flightDate),tdx(arrIata,'Arrival',arrivalDate)]);
+        if (url.pathname === '/api/global-gate' && (!tdxDepData?.Gate || !tdxArrData?.Gate)) {
+          try {
+            const result = await globalGate(env, '/' + fno + '/' + flightDate);
+            const raw = result.flight;
+            if (raw && (!depIata || raw.departure?.airport?.iata === depIata) && (!arrIata || raw.arrival?.airport?.iata === arrIata)) {
+              adbx = _normalizeAdbx(raw);
+              cachedAt = result.fetchedAt;
+              if (!depIata) tdxDepData = await tdx(raw.departure?.airport?.iata,'Departure',flightDate);
+              if (!arrIata) tdxArrData = await tdx(raw.arrival?.airport?.iata,'Arrival',raw.arrival?.scheduledTime?.local?.slice(0,10) || arrivalDate);
+              depIata ||= raw.departure?.airport?.iata;
+              arrIata ||= raw.arrival?.airport?.iata;
+            } else warning = result.error || 'no_match';
+          } catch { warning = 'unavailable'; }
         }
-        const adbx       = _normalizeAdbx(adbxRaw);
-        const depIata    = adbxRaw.departure?.airport?.iata || '';
-        const arrIata    = adbxRaw.arrival?.airport?.iata   || '';
-
-        // Step 2：若起訖機場有台灣機場，用 TDX 覆蓋（更即時、有 checkIn/belt）
-        const needTdxDep = parsed && TDX_TW.includes(depIata);
-        const needTdxArr = parsed && TDX_TW.includes(arrIata);
-
-        let tdxDepData = null, tdxArrData = null;
-        if (needTdxDep || needTdxArr) {
-          const tdxToken = await _tdxGetToken(env);
-          const [tdxDepList, tdxArrList] = await Promise.all([
-            needTdxDep ? _tdxFIDS(tdxToken, depIata, 'Departure', parsed, flightDate) : [],
-            needTdxArr ? _tdxFIDS(tdxToken, arrIata, 'Arrival',   parsed, flightDate) : [],
-          ]);
-          tdxDepData = tdxDepList[0] || null;
-          tdxArrData = tdxArrList[0] || null;
-        }
-
-        // Step 3：合併，TDX 優先（TW 機場），AeroDataBox 補全球資料
         const finalDep = tdxDepData ? {
           airport:       depIata,
           terminal:      tdxDepData.Terminal     || null,
@@ -2698,40 +2756,23 @@ async function handleRequest(request, env) {
           source:        'TDX',
         } : adbx.arrival ? { ...adbx.arrival, source: 'AeroDataBox' } : null;
 
-        // ── 如果 ARR gate 是 null，自動查回程航班的出發 gate（停機位）──────
-        // 原理：JX870 → OKA (gate null) → 查 JX871 從 OKA 出發的 gate
-        if (finalArr && !finalArr.gate && arrIata && parsed) {
-          const fnoNum = parseInt(parsed.num, 10);
-          const candidates = fnoNum % 2 === 0 ? [fnoNum + 1, fnoNum - 1] : [fnoNum - 1, fnoNum + 1];
-          for (const delta of candidates) {
-            if (delta <= 0) continue;
-            const returnFno = `${parsed.airline}${delta}`;
-            try {
-              const returnRaw = await _adbxFlight(env.RAPIDAPI_KEY, returnFno, flightDate);
-              if (returnRaw?.departure?.airport?.iata === arrIata && returnRaw?.departure?.gate) {
-                finalArr = { ...finalArr, gate: returnRaw.departure.gate, gateVia: returnFno };
-                break;
-              }
-              // 若同日查不到，試隔天（回程可能隔天）
-              const nextDay = new Date(new Date(flightDate).getTime() + 86400000).toISOString().slice(0, 10);
-              const returnRaw2 = await _adbxFlight(env.RAPIDAPI_KEY, returnFno, nextDay);
-              if (returnRaw2?.departure?.airport?.iata === arrIata && returnRaw2?.departure?.gate) {
-                finalArr = { ...finalArr, gate: returnRaw2.departure.gate, gateVia: returnFno };
-                break;
-              }
-            } catch { /* 回程查詢失敗不影響主流程 */ }
+        // Only use the requested flight. Never infer a gate from a different flight.
+        for (const [side, station] of [['departure',depIata],['arrival',arrIata]]) {
+          const local = side === 'departure' ? finalDep : finalArr;
+          if (local && !local.gate && adbx[side]?.gate && adbx[side].airport === station) {
+            local.gate = adbx[side].gate;
+            local.source = 'TDX + AeroDataBox';
           }
         }
-
         return new Response(JSON.stringify({
-          fno, flightDate,
+          fno, flightDate, warning,
           departure:   finalDep,
           arrival:     finalArr,
           aircraft:    adbx.aircraft,
           acType:      adbx.acType,
           aircraftHex: adbx.aircraftHex,
           lastUpdated: adbx.lastUpdated,
-          fetchedAt:   new Date().toISOString(),
+          fetchedAt:   cachedAt || new Date().toISOString(),
         }), {
           headers: { ...headers, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
         });
@@ -3436,81 +3477,12 @@ async function handleRequest(request, env) {
       }
     }
 
-    // ── GET /api/airport?iata=TPE ─────────────────────────────────────
-    // Airport info lookup: name, city, country, lat/lon
-    // KV-cached indefinitely (airport data is stable)
     if (url.pathname === '/api/airport' && request.method === 'GET') {
-      const iata = (url.searchParams.get('iata') || '').toUpperCase().trim();
-      if (!iata || iata.length !== 3) {
-        return new Response(JSON.stringify({ error: 'valid 3-letter IATA code required' }), {
-          status: 400, headers: { ...headers, 'Content-Type': 'application/json' },
-        });
-      }
-
-      // 1. KV cache hit
-      const cacheKey = `airport_iata_v1:${iata}`;
-      if (env.NOTICES_KV) {
-        const cached = await env.NOTICES_KV.get(cacheKey, 'json');
-        if (cached) {
-          return new Response(JSON.stringify(cached), {
-            headers: { ...headers, 'Content-Type': 'application/json' },
-          });
-        }
-      }
-
-      // 2. AeroDataBox lookup
-      if (!env.RAPIDAPI_KEY) {
-        return new Response(JSON.stringify({ error: 'no API key configured' }), {
-          status: 503, headers: { ...headers, 'Content-Type': 'application/json' },
-        });
-      }
-      try {
-        const adbxUrl  = `https://aerodatabox.p.rapidapi.com/airports/iata/${iata}`;
-        const adbxResp = await fetch(adbxUrl, {
-          headers: {
-            'x-rapidapi-key':  env.RAPIDAPI_KEY,
-            'x-rapidapi-host': 'aerodatabox.p.rapidapi.com',
-          },
-          signal: AbortSignal.timeout(10000),
-        });
-
-        if (adbxResp.status === 404) {
-          return new Response(JSON.stringify({ error: 'airport not found' }), {
-            status: 404, headers: { ...headers, 'Content-Type': 'application/json' },
-          });
-        }
-        if (adbxResp.status === 429) {
-          return new Response(JSON.stringify({ error: 'AeroDataBox rate limit exceeded' }), {
-            status: 429, headers: { ...headers, 'Content-Type': 'application/json' },
-          });
-        }
-        if (!adbxResp.ok) throw new Error(`AeroDataBox error ${adbxResp.status}`);
-
-        const data = await adbxResp.json();
-        // AeroDataBox shape: { icao, iata, fullName, municipalityName, location:{lat,lon}, countryCode }
-        const result = {
-          iata:    data.iata    || iata,
-          icao:    data.icao    || '',
-          name:    data.fullName || data.name || iata,
-          city:    data.municipalityName || '',
-          country: data.countryCode || '',
-          lat:     data.location?.lat ?? null,
-          lon:     data.location?.lon ?? null,
-        };
-
-        // Cache permanently in KV (airport coords don't change)
-        if (env.NOTICES_KV && result.lat != null) {
-          await env.NOTICES_KV.put(cacheKey, JSON.stringify(result));
-        }
-
-        return new Response(JSON.stringify(result), {
-          headers: { ...headers, 'Content-Type': 'application/json' },
-        });
-      } catch (e) {
-        return new Response(JSON.stringify({ error: e.message }), {
-          status: 500, headers: { ...headers, 'Content-Type': 'application/json' },
-        });
-      }
+      const iata = (url.searchParams.get('iata') || '').trim().toUpperCase();
+      const row = /^[A-Z]{3}$/.test(iata) && airports[iata];
+      if (!row) return Response.json({ error: 'not_found' }, { status: 404, headers });
+      const [name, city, country, lat, lon, icao] = row;
+      return Response.json({ iata, name, city, country, lat, lon, icao, source: 'OurAirports' }, { headers });
     }
 
     // ── POST /pegasys/auth — 驗證帳密，快速回應 ─────────────────────

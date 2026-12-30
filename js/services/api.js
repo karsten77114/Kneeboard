@@ -1,6 +1,6 @@
 import storage from './storage.js';
 import store from '../store.js';
-import { parseMetarForWidget, normalizeReg } from '../utils.js';
+import { parseMetarForWidget, normalizeReg, localDepDate, toIATA } from '../utils.js';
 import { putBriefing, getBriefing, putWx, getWx, putElb, getElb } from './cache.js';
 
 import { WORKER, workerFetch } from './access.js';
@@ -302,12 +302,34 @@ export function fetchAirportWeather(icao) {
 
 // ── Gate Info (TDX) ──────────────────────────────────────────────
 
-export async function fetchGate(fno, date = '') {
-  let url = `${WORKER}/api/gate?fno=${encodeURIComponent(fno)}`;
-  if (date) url += `&date=${encodeURIComponent(date)}`;
-  const res = await requestJson(url, {}, 25000);
-  if (!res.ok || !res.data) throw new Error(`Gate 查詢失敗 ${res.status}`);
-  return res.data;
+export async function gateUsage() {
+  const {ok,data} = await requestJson(WORKER + '/api/gate-budget', {cache:'no-store'});
+  return ok ? data : null;
+}
+
+const gateRequests = new Map();
+export async function fetchGate(fno, date = '', global = false, current = store.flight) {
+  const params = new URLSearchParams({ fno, date });
+  const active = current?.flightNumber === fno && localDepDate(current) === date ? current : null;
+  const pairing = (storage.get('roster',[]) || []).find(p => p.date?.replaceAll('-','') === date.replaceAll('-',''));
+  const leg = pairing?.legs?.find(l => l.flightNumber === fno);
+  const dep = toIATA(active?.dep || leg?.dep), dest = toIATA(active?.dest || leg?.dest);
+  if (dep) params.set('dep', dep);
+  if (dest) params.set('dest', dest);
+  // TDX arrivals are indexed by Taiwan arrival date, including overnight flights.
+  if (active && dest && ['TPE','RMQ','TSA','KHH'].includes(dest)) {
+    const mins = v => { const m = /^(\d{2}):?(\d{2})/.exec(v || ''); return m ? +m[1]*60 + +m[2] : NaN; };
+    const std = mins(active.std || active.times?.std), sta = mins(active.sta || active.times?.sta);
+    const day = String(active.date).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+    const stamp = Date.parse(day) + ((sta < std ? 1440 : 0) + sta + 480) * 60000;
+    if (Number.isFinite(stamp) && Number.isFinite(std)) params.set('arrivalDate', new Date(stamp).toISOString().slice(0,10));
+  }
+  const url = WORKER + (global ? '/api/global-gate?' : '/api/gate?') + params;
+  if (!gateRequests.has(url)) gateRequests.set(url, requestJson(url, {}, 25000).then(res => {
+    if (!res.ok || !res.data) throw new Error('Gate 查詢失敗 ' + res.status);
+    return res.data;
+  }).finally(() => gateRequests.delete(url)));
+  return gateRequests.get(url);
 }
 
 // 自己班表上航班的 CIC；抓取服務可能要約 1 分鐘才醒來

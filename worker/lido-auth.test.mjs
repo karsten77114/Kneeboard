@@ -136,3 +136,15 @@ test('missing authentication cookie is not reported as success', async t => {
   assert.equal(response.status, 500);
   assert.match((await response.json()).error, /lido_csrf/);
 });
+
+test('aircraft lookup extracts a single LIDO registration without any gate lookup', async t => {
+  mockRequests(t, [
+    () => new Response('<html>Lido Authentication Service</html>'), generateOK, loginOK,
+    () => Response.json([{flightNumber:'123',legId:'test-leg'}]),
+    () => Response.json({briefingPackages:[{leg:[{flightNumber:'123',aircraftDetails:{registration:'B58201',aircraftICAOType:'A21N'}}]}]}),
+  ]);
+  const date = new Date().toISOString().slice(0,10);
+  const res = await worker.fetch(new Request('https://worker.test/api/aircraft?fno=JX123&date='+date,
+    {headers:{'X-App-Key':'fixture'}}),{...env,APP_PASSCODE:'fixture'});
+  assert.deepEqual(await res.json(),{aircraft:'B-58201',acType:'A21N',source:'LIDO/OFP'});
+});

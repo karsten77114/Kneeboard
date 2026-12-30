@@ -1,9 +1,10 @@
 // fc-gate.js — Gate Info (Ops Snapshot Card)
 // 台灣機場：TDX 運輸資料流通服務（即時）
 // 全球機場：AeroDataBox via RapidAPI
-import { fetchGate } from '../services/api.js';
+import { fetchGate, gateUsage } from '../services/api.js';
 import { icon } from '../icons.js';
 import store from '../store.js';
+import storage from '../services/storage.js';
 import { localDepDate } from '../utils.js';
 
 // 台灣時間今天 YYYY-MM-DD
@@ -66,7 +67,11 @@ export function mount(container) {
         </div>
 
         <div style="margin-top:8px;color:var(--text3);font-size:12px;line-height:1.5">
-          輸入班號 · 自動查起訖點 · 台灣 TDX 即時 · 全球 AeroDataBox
+          已載入的航班優先查台灣 TDX。查其他班號或海外登機門，請按「全球補查」。
+          <div style="display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap">
+            <button type="button" id="gate-global" class="btn" style="min-height:44px">全球補查</button>
+            <span id="gate-usage" role="status">AeroDataBox · 僅手動使用</span>
+          </div>
         </div>
       </div>
 
@@ -81,6 +86,8 @@ export function mount(container) {
     btn.addEventListener('click', () => {
       const date = btn.dataset.date;
       container._gateDate = date;
+      container._gateRequest = null;
+      container.querySelector('#gate-result').textContent = '';
       container.querySelectorAll('.gate-date-btn').forEach(b => {
         const active = b.dataset.date === date;
         b.style.background = active ? 'var(--accent)' : 'var(--card)';
@@ -90,12 +97,27 @@ export function mount(container) {
     });
   });
 
+  container.querySelector('#gate-fno').oninput = () => {
+    container._gateRequest = null;
+    container.querySelector('#gate-result').textContent = '';
+  };
   // Search on Enter
   document.getElementById('gate-fno').addEventListener('keydown', e => {
     if (e.key === 'Enter') _search(container);
   });
   document.getElementById('gate-search-btn').addEventListener('click', () => _search(container));
 
+  const globalBtn = container.querySelector('#gate-global');
+  async function updateUsage() {
+    const u = await gateUsage().catch(() => null);
+    if (u && container.contains(globalBtn)) container.querySelector('#gate-usage').textContent =
+      '本站 31 天預算剩 ' + u.remaining + ' / ' + u.limit + ' 次';
+  }
+  globalBtn.onclick = async () => {
+    globalBtn.disabled = true;
+    try { await _search(container, true); } finally { globalBtn.disabled = false; updateUsage(); }
+  };
+  updateUsage();
   // Auto-search if flight already loaded
   if (defaultFno) _search(container);
 }
@@ -104,13 +126,14 @@ export function unmount() {}
 
 // ── Search ──────────────────────────────────────────────────────────
 
-async function _search(container) {
+async function _search(container, global = false) {
   const fnoEl  = document.getElementById('gate-fno');
   const result = document.getElementById('gate-result');
   if (!fnoEl || !result) return;
 
   const fno = fnoEl.value.trim().toUpperCase();
-  if (!fno) return;
+  if (!/^[A-Z]{2,3}\d{1,4}$/.test(fno)) { result.textContent = '請輸入完整班號，例如 JX725'; return; }
+  const request = container._gateRequest = Symbol();
 
   const dateStr   = container._gateDate || _twToday(0);
   const dateLabel = container.querySelector(`.gate-date-btn[data-date="${dateStr}"]`)?.dataset.label || '';
@@ -122,11 +145,29 @@ async function _search(container) {
     </div>`;
 
   try {
-    const data = await fetchGate(fno, dateStr);
-    result.innerHTML = _renderCard(data);
+    const data = await fetchGate(fno, dateStr, global);
+    if (request !== container._gateRequest) return;
+    const current = store.briefing;
+    if (global && current?.flightNumber === fno && localDepDate(current) === dateStr) {
+      const key = 'crew_' + fno + '_' + (current.date || '');
+      const crew = storage.get(key, {});
+      for (const [side, field] of [['departure','dep'],['arrival','arr']]) {
+        const value = data[side];
+        if (value?.gate && !crew[field+'_gate']) crew[field+'_gate'] = value.gate;
+        if (value?.terminal && !crew[field+'_term']) crew[field+'_term'] = value.terminal;
+      }
+      storage.set(key, crew);
+    }
+    const message = data.warning === 'limited' ? '全球補查已達限制，請稍後查看預算。'
+      : data.warning === 'unavailable' ? '全球補查暫時無法使用。'
+      : data.warning === 'no_match' ? '查無相符的全球航班資料。'
+      : !data.departure && !data.arrival ? '目前沒有台灣登機門資料，可手動全球補查。' : '';
+    result.innerHTML = (message ? '<p role="status">' + message + '</p>' : '') +
+      (data.departure || data.arrival || data.aircraft ? _renderCard(data) : '');
     // Async ADS-B lookup — don't await, fills in after render
     if (data.aircraftHex || data.aircraft || data.acType) _fetchAircraftLive(data, fno);
   } catch (e) {
+    if (request !== container._gateRequest) return;
     result.innerHTML = `
       <div style="padding:14px;background:var(--surface);border:1px solid var(--red)33;
                   border-radius:10px;color:var(--red);font-size:13px">
@@ -213,10 +254,7 @@ function _depCard(dep) {
 
 function _arrCard(arr) {
   const srcColor = arr.source === 'TDX' ? 'var(--green)' : 'var(--blue)';
-  // gateVia: gate inferred from return flight (e.g. "JX871")
-  const gateLabel = arr.gate
-    ? (arr.gateVia ? `${arr.gate} <span style="font-size:11px;color:var(--text3);font-weight:400">↩ ${arr.gateVia}</span>` : arr.gate)
-    : null;
+  const gateLabel = arr.gate;
   return `
     <div class="card" style="border-left:3px solid var(--blue)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">

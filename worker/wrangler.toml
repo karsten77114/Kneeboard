@@ -25,3 +25,11 @@ class_name = "AccountVault"
 [[migrations]]
 tag = "accounts-v1"
 new_sqlite_classes = ["AccountVault"]
+
+[[durable_objects.bindings]]
+name = "FLIGHT_BUDGET"
+class_name = "FlightBudget"
+
+[[migrations]]
+tag = "flight-budget-v1"
+new_sqlite_classes = ["FlightBudget"]
